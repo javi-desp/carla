@@ -257,6 +257,11 @@ void USimDriveDriverViewSubsystem::Tick(float DeltaTime)
   {
     View->Camera->SetFieldOfView(CVarFov.GetValueOnGameThread());
     UpdateCabinDebug();
+    if (ASimDriveCabin *ActiveCabin = Cabin.Get())
+    {
+      // eye = the driver camera (includes the HMD pose in VR; one frame old at this point)
+      ActiveCabin->UpdateMirrors(View->Camera->GetComponentLocation());
+    }
     return;
   }
   if (View.IsValid() || Vehicle.IsValid())

@@ -13,6 +13,28 @@
 #include "SimDriveCabin.generated.h"
 
 class UProceduralMeshComponent;
+class USceneCaptureComponent2D;
+class UTextureRenderTarget2D;
+class UMaterialInstanceDynamic;
+
+/// One driving mirror: a quad over the real mirror glass showing a reflection camera.
+USTRUCT()
+struct FSimDriveMirror
+{
+  GENERATED_BODY()
+
+  FString Name;
+  /// Corners in the vehicle frame (cm): top-left, top-right, bottom-right, bottom-left as seen by the driver.
+  TArray<FVector> Corners;
+  UPROPERTY()
+  TObjectPtr<UProceduralMeshComponent> Quad;
+  UPROPERTY()
+  TObjectPtr<USceneCaptureComponent2D> Capture;
+  UPROPERTY()
+  TObjectPtr<UTextureRenderTarget2D> Target;
+  UPROPERTY()
+  TObjectPtr<UMaterialInstanceDynamic> Material;
+};
 
 /// The real cockpit's openings (windscreen and side windows) as invisible polygons attached to the
 /// ego vehicle. They are rendered only into the custom depth/stencil buffer (stencil 1), which the
@@ -31,9 +53,24 @@ public:
 
   ASimDriveCabin(const FObjectInitializer &ObjectInitializer);
 
-  /// Builds the opening polygons from a cabin JSON file. Returns the number of openings loaded.
+  /// Builds the opening polygons (and the mirrors, if the file has "mirrors") from a cabin JSON file.
+  /// Returns the number of openings loaded.
   int32 LoadFromFile(const FString &Path);
+
+  /// Re-aims every mirror's reflection camera for the driver's eye at EyeWorld (world space, cm):
+  /// the camera sits at the eye reflected across the mirror plane and its off-axis frustum passes
+  /// exactly through the mirror's corners, so the quad shows a correct, drivable reflection.
+  void UpdateMirrors(const FVector &EyeWorld);
+
+  int32 NumMirrors() const { return Mirrors.Num(); }
 
   UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "SimDrive")
   TObjectPtr<UProceduralMeshComponent> Openings;
+
+private:
+
+  void AddMirror(const FString &Name, const TArray<FVector> &CornersCm);
+
+  UPROPERTY()
+  TArray<FSimDriveMirror> Mirrors;
 };
