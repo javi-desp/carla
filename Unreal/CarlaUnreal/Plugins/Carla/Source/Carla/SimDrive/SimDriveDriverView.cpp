@@ -4,6 +4,7 @@
 // For a copy, see <https://opensource.org/licenses/MIT>.
 
 #include "Carla/SimDrive/SimDriveDriverView.h"
+#include "Carla/SimDrive/SimDriveCabin.h"
 #include "Carla.h"
 #include "Carla/Actor/CarlaActor.h"
 #include "Carla/Game/CarlaEpisode.h"
@@ -13,6 +14,8 @@
 #include <util/ue-header-guard-begin.h>
 #include "Camera/CameraComponent.h"
 #include "Engine/World.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
 #include <util/ue-header-guard-end.h>
@@ -29,6 +32,25 @@ namespace
       TEXT("simdrive.DriverView.RoleName"), TEXT("hero"),
       TEXT("CARLA role_name of the vehicle whose driver's seat is used by simdrive.DriverView."),
       ECVF_Default);
+
+  TAutoConsoleVariable<FString> CVarCabin(
+      TEXT("simdrive.Cabin"), TEXT(""),
+      TEXT("Path of a cabin JSON (window openings in the vehicle frame). When set, the driver view becomes ")
+      TEXT("mixed reality: simulation only through the openings, transparent (passthrough) elsewhere, ")
+      TEXT("and the ego vehicle is hidden from the driver. Empty: full virtual view."),
+      ECVF_Default);
+
+  TAutoConsoleVariable<float> CVarCabinDebug(
+      TEXT("simdrive.Cabin.Debug"), 0.0f,
+      TEXT("0..1: paint the passthrough area with a debug colour to check the mask on a monitor."),
+      ECVF_Default);
+
+  TAutoConsoleVariable<int32> CVarShowOpenings(
+      TEXT("simdrive.Cabin.ShowOpenings"), 0,
+      TEXT("1: also draw the cabin opening polygons in the image (to check their placement)."),
+      ECVF_Default);
+
+  const TCHAR *MaskMaterialPath = TEXT("/Game/SimDrive/M_SimDrive_CabinMask.M_SimDrive_CabinMask");
 
   TAutoConsoleVariable<float> CVarFov(
       TEXT("simdrive.DriverView.FOV"), 90.0f,
@@ -134,26 +156,89 @@ void USimDriveDriverViewSubsystem::Attach(AActor &Target)
   Player->SetViewTarget(NewView);
   Vehicle = &Target;
   View = NewView;
+  if (!CVarCabin.GetValueOnGameThread().IsEmpty())
+  {
+    AttachCabin(Target, *NewView, *Player);
+  }
   UE_LOG(LogCarla, Log, TEXT("SimDrive: driver view attached to %s at %s"),
       *Target.GetName(), *SeatLocation(Target).ToString());
 }
 
+void USimDriveDriverViewSubsystem::AttachCabin(AActor &Target, ASimDriveDriverView &NewView, APlayerController &Player)
+{
+  const FString Path = CVarCabin.GetValueOnGameThread();
+  FActorSpawnParameters Params;
+  Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+  ASimDriveCabin *NewCabin = GetWorld()->SpawnActor<ASimDriveCabin>(
+      ASimDriveCabin::StaticClass(), Target.GetActorTransform(), Params);
+  if (NewCabin == nullptr || NewCabin->LoadFromFile(Path) == 0)
+  {
+    if (NewCabin != nullptr)
+    {
+      NewCabin->Destroy();
+    }
+    UE_LOG(LogCarla, Warning, TEXT("SimDrive: no cabin openings from %s; keeping the full virtual view"), *Path);
+    return;
+  }
+  NewCabin->AttachToActor(&Target, FAttachmentTransformRules::SnapToTargetNotIncludingScale);
+  NewCabin->Openings->SetRenderInMainPass(CVarShowOpenings.GetValueOnGameThread() != 0);
+  Cabin = NewCabin;
+  // The real cockpit replaces the virtual one: hide the ego car from the driver (not from mirrors).
+  // Only its own primitives: HiddenActors would also hide everything attached to it (the cabin).
+  TInlineComponentArray<UPrimitiveComponent *> CarPrimitives;
+  Target.GetComponents(CarPrimitives);
+  for (UPrimitiveComponent *Primitive : CarPrimitives)
+  {
+    Player.HiddenPrimitiveComponents.AddUnique(Primitive);
+  }
+  if (UMaterialInterface *Base = LoadObject<UMaterialInterface>(nullptr, MaskMaterialPath))
+  {
+    MaskMaterial = UMaterialInstanceDynamic::Create(Base, this);
+    NewView.Camera->PostProcessSettings.AddBlendable(MaskMaterial, 1.0f);
+    UpdateCabinDebug();
+  }
+  else
+  {
+    UE_LOG(LogCarla, Warning, TEXT("SimDrive: mask material %s not found"), MaskMaterialPath);
+  }
+  UE_LOG(LogCarla, Log, TEXT("SimDrive: mixed-reality cabin from %s"), *Path);
+}
+
+void USimDriveDriverViewSubsystem::UpdateCabinDebug()
+{
+  if (MaskMaterial != nullptr)
+  {
+    MaskMaterial->SetScalarParameterValue(TEXT("DebugAmount"), CVarCabinDebug.GetValueOnGameThread());
+  }
+}
+
 void USimDriveDriverViewSubsystem::Release()
 {
+  UWorld *World = GetWorld();
+  APlayerController *Player = World != nullptr ? World->GetFirstPlayerController() : nullptr;
   if (ASimDriveDriverView *OldView = View.Get())
   {
-    if (UWorld *World = GetWorld())
+    if (Player != nullptr && Player->GetViewTarget() == OldView)
     {
-      if (APlayerController *Player = World->GetFirstPlayerController())
-      {
-        if (Player->GetViewTarget() == OldView)
-        {
-          Player->SetViewTarget(Player->GetPawn());
-        }
-      }
+      Player->SetViewTarget(Player->GetPawn());
     }
     OldView->Destroy();
   }
+  if (Player != nullptr && Vehicle.IsValid())
+  {
+    TInlineComponentArray<UPrimitiveComponent *> CarPrimitives;
+    Vehicle->GetComponents(CarPrimitives);
+    for (UPrimitiveComponent *Primitive : CarPrimitives)
+    {
+      Player->HiddenPrimitiveComponents.Remove(Primitive);
+    }
+  }
+  if (ASimDriveCabin *OldCabin = Cabin.Get())
+  {
+    OldCabin->Destroy();
+  }
+  Cabin.Reset();
+  MaskMaterial = nullptr;
   View.Reset();
   Vehicle.Reset();
 }
@@ -171,6 +256,7 @@ void USimDriveDriverViewSubsystem::Tick(float DeltaTime)
   if (Vehicle.IsValid() && View.IsValid())
   {
     View->Camera->SetFieldOfView(CVarFov.GetValueOnGameThread());
+    UpdateCabinDebug();
     return;
   }
   if (View.IsValid() || Vehicle.IsValid())

@@ -56,6 +56,13 @@ private:
   void Attach(AActor &Vehicle);
   void Release();
 
+  /// Mixed-reality cabin (simdrive.Cabin): openings mask, mask material and hidden ego vehicle.
+  void AttachCabin(AActor &Target, ASimDriveDriverView &NewView, APlayerController &Player);
+  void UpdateCabinDebug();
+
   TWeakObjectPtr<AActor> Vehicle;
   TWeakObjectPtr<ASimDriveDriverView> View;
+  TWeakObjectPtr<class ASimDriveCabin> Cabin;
+  UPROPERTY()
+  TObjectPtr<class UMaterialInstanceDynamic> MaskMaterial;
 };
