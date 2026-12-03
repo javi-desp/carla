@@ -1,0 +1,61 @@
+// SimDrive (Robix Technologies): driver's-seat view attached to the ego vehicle.
+//
+// This work is licensed under the terms of the MIT license.
+// For a copy, see <https://opensource.org/licenses/MIT>.
+
+#pragma once
+
+#include <util/ue-header-guard-begin.h>
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "Subsystems/WorldSubsystem.h"
+#include <util/ue-header-guard-end.h>
+
+#include "SimDriveDriverView.generated.h"
+
+class UCameraComponent;
+
+/// Camera rig placed at the driver's eyes and attached to the ego vehicle, so it moves with the
+/// car in the same frame (no client round trip). The camera is locked to the HMD: in VR the
+/// headset pose is added on top of the seat, so the user can look around the cabin.
+UCLASS(NotPlaceable)
+class CARLA_API ASimDriveDriverView : public AActor
+{
+  GENERATED_BODY()
+
+public:
+
+  ASimDriveDriverView(const FObjectInitializer &ObjectInitializer);
+
+  UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "SimDrive")
+  TObjectPtr<UCameraComponent> Camera;
+};
+
+/// While the console variable `simdrive.DriverView` is 1, finds the vehicle whose CARLA
+/// `role_name` equals `simdrive.DriverView.RoleName` (default "hero"), attaches an
+/// ASimDriveDriverView at its driver's seat and makes it the first player's view target.
+/// When the vehicle disappears or the variable goes back to 0, the normal spectator view returns.
+UCLASS()
+class CARLA_API USimDriveDriverViewSubsystem : public UTickableWorldSubsystem
+{
+  GENERATED_BODY()
+
+public:
+
+  virtual bool ShouldCreateSubsystem(UObject *Outer) const override;
+  virtual void Deinitialize() override;
+  virtual void Tick(float DeltaTime) override;
+  virtual TStatId GetStatId() const override;
+
+  /// Driver's eye position relative to the vehicle actor (cm), from its CARLA bounding box.
+  static FVector SeatLocation(const AActor &Vehicle);
+
+private:
+
+  AActor *FindEgoVehicle(const FString &RoleName) const;
+  void Attach(AActor &Vehicle);
+  void Release();
+
+  TWeakObjectPtr<AActor> Vehicle;
+  TWeakObjectPtr<ASimDriveDriverView> View;
+};
