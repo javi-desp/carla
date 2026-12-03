@@ -129,7 +129,7 @@
 		},
 		{
 			"Name": "XRScribe",
-			"Enabled": true
+			"Enabled": false
 		},
 		{
 			"Name": "OculusXR",
