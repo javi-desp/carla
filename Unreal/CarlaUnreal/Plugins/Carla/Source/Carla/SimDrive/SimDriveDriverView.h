@@ -58,11 +58,23 @@ private:
 
   /// Mixed-reality cabin (simdrive.Cabin): openings mask, mask material and hidden ego vehicle.
   void AttachCabin(AActor &Target, ASimDriveDriverView &NewView, APlayerController &Player);
+
+  /// Hides the ego car from the driver and adds the mask post-process (shared by file and calibration).
+  void SetupMask(AActor &Target, ASimDriveDriverView &NewView, APlayerController &Player);
+
+  /// Calibration mode (simdrive.Calib / F8): starts or ends the in-headset calibrator.
+  void UpdateCalibration();
+
+  /// Meta's persistent passthrough (real cabin behind the mask), via reflection: no build dependency
+  /// on the Meta XR plugin. Does nothing without it or without a headset.
+  void StartPassthrough();
   void UpdateCabinDebug();
 
   TWeakObjectPtr<AActor> Vehicle;
   TWeakObjectPtr<ASimDriveDriverView> View;
   TWeakObjectPtr<class ASimDriveCabin> Cabin;
+  TWeakObjectPtr<class ASimDriveCalibrator> Calibrator;
+  bool bPassthroughStarted = false;
   UPROPERTY()
   TObjectPtr<class UMaterialInstanceDynamic> MaskMaterial;
 };

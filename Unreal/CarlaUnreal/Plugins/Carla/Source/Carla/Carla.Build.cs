@@ -129,7 +129,9 @@ public class Carla :
       "PhysicsCore",
       "MeshConversion",
       "Chaos",
-      "ChaosVehicles"
+      "ChaosVehicles",
+      // SimDrive: motion controllers and HMD state for the in-headset cockpit calibration
+      "HeadMountedDisplay"
     });
 
     PublicDependencyModuleNames.AddRange(new string[]

@@ -1,0 +1,97 @@
+// SimDrive (Robix Technologies): in-headset calibration of the real cockpit's windows.
+//
+// This work is licensed under the terms of the MIT license.
+// For a copy, see <https://opensource.org/licenses/MIT>.
+
+#pragma once
+
+#include <util/ue-header-guard-begin.h>
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include <util/ue-header-guard-end.h>
+
+#include "Carla/SimDrive/SimDriveCalibration.h"
+
+#include "SimDriveCalibrator.generated.h"
+
+class UMotionControllerComponent;
+class UTextRenderComponent;
+class UStaticMeshComponent;
+class UStaticMesh;
+class ASimDriveCabin;
+class ASimDriveDriverView;
+
+/// Calibration mode (simdrive.Calib 1 or F8): the driver touches the corners of each window with the
+/// right controller; each finished window shows the simulation through it at once. Then the reference
+/// eye (sit normally), three fixed marks, and save to Saved/SimDrive/cabina.json.
+///
+/// Controls (Quest controllers / keyboard):
+///   trigger / Space      add a point at the controller tip (keyboard: 60 cm in front of the view)
+///   B / Backspace        undo the last point
+///   A / Enter            finish the step (window, eye, marks, save)
+///   X / PageDown         next step (skip)        Y / PageUp     previous step
+///   right stick / + -    margin of the openings  (±0.5 cm)
+///
+/// Attached to the driver view's root, i.e. the tracking origin: every point is in tracking space.
+UCLASS(NotPlaceable)
+class CARLA_API ASimDriveCalibrator : public AActor
+{
+  GENERATED_BODY()
+
+public:
+
+  ASimDriveCalibrator(const FObjectInitializer &ObjectInitializer);
+
+  void Begin(ASimDriveDriverView &View, ASimDriveCabin &Cabin, const FSimDriveCalibration &Start);
+
+  virtual void Tick(float DeltaSeconds) override;
+
+  /// Saved to disk in the last "save" step (the owner reloads the cabin and ends the mode).
+  bool IsFinished() const { return bFinished; }
+
+  const FSimDriveCalibration &GetCalibration() const { return Calib; }
+
+  UPROPERTY(VisibleAnywhere)
+  TObjectPtr<UMotionControllerComponent> RightHand;
+
+  UPROPERTY(VisibleAnywhere)
+  TObjectPtr<UMotionControllerComponent> LeftHand;
+
+  UPROPERTY(VisibleAnywhere)
+  TObjectPtr<UTextRenderComponent> Text;
+
+private:
+
+  enum class EStep : uint8 { Window, Eye, Marks, Save };
+
+  struct FStep
+  {
+    EStep Kind;
+    FString Name;
+  };
+
+  bool Pressed(const TArray<FName> &Keys) const;
+  FVector PointerTip() const;
+  FVector HeadPosition() const;
+  void AddPoint();
+  void Finish();
+  void GoTo(int32 Index);
+  void UpdateText();
+  void UpdateMarkers();
+  void Preview();
+
+  TWeakObjectPtr<ASimDriveDriverView> View;
+  TWeakObjectPtr<ASimDriveCabin> Cabin;
+  TArray<FStep> Steps;
+  int32 Current = 0;
+  TArray<FVector> Points;
+  FSimDriveCalibration Calib;
+  FString Message;
+  bool bFinished = false;
+
+  UPROPERTY()
+  TArray<TObjectPtr<UStaticMeshComponent>> Markers;
+
+  UPROPERTY()
+  TObjectPtr<UStaticMesh> SphereMesh;
+};

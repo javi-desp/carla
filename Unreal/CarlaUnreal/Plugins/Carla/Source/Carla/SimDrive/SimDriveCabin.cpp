@@ -49,12 +49,35 @@ int32 ASimDriveCabin::LoadFromFile(const FString &Path)
     UE_LOG(LogCarla, Warning, TEXT("SimDrive: cabin file: %s"), *Error);
     return 0;
   }
+  const int32 Section = SetOpenings(Calibration.Windows, Calibration.IsStage(), Calibration.MarginCm);
+  if (Section > 0)
+  {
+    for (const FSimDriveShape &Mirror : Calibration.Mirrors)
+    {
+      if (Mirror.Points.Num() == 4)
+      {
+        AddMirror(Mirror.Name, Mirror.Points);
+      }
+    }
+  }
+  return Section;
+}
+
+void ASimDriveCabin::SetCalibration(const FSimDriveCalibration &NewCalibration)
+{
+  Calibration = NewCalibration;
+  SetOpenings(Calibration.Windows, Calibration.IsStage(), Calibration.MarginCm);
+}
+
+int32 ASimDriveCabin::SetOpenings(const TArray<FSimDriveShape> &Windows, bool bStage, double MarginCm)
+{
+  Openings->ClearAllMeshSections();
   int32 Section = 0;
-  for (const FSimDriveShape &Window : Calibration.Windows)
+  for (const FSimDriveShape &Window : Windows)
   {
     // a real cockpit calibrated in the headset: grow each opening by the margin (rubber seal)
-    TArray<FVector> Vertices = Calibration.IsStage()
-        ? SimDriveCalibrationMath::CleanOpening(Window.Points, Calibration.MarginCm)
+    TArray<FVector> Vertices = bStage
+        ? SimDriveCalibrationMath::CleanOpening(Window.Points, MarginCm)
         : Window.Points;
     if (Vertices.Num() < 3)
     {
@@ -68,17 +91,7 @@ int32 ASimDriveCabin::LoadFromFile(const FString &Path)
     }
     Openings->CreateMeshSection(Section++, Vertices, Triangles, {}, {}, {}, {}, false);
     UE_LOG(LogCarla, Log, TEXT("SimDrive: cabin opening '%s' with %d vertices (%s frame)"),
-        *Window.Name, Vertices.Num(), *Calibration.Space);
-  }
-  if (Section > 0)
-  {
-    for (const FSimDriveShape &Mirror : Calibration.Mirrors)
-    {
-      if (Mirror.Points.Num() == 4)
-      {
-        AddMirror(Mirror.Name, Mirror.Points);
-      }
-    }
+        *Window.Name, Vertices.Num(), bStage ? TEXT("stage") : TEXT("vehicle"));
   }
   return Section;
 }

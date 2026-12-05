@@ -5,6 +5,7 @@
 
 #include "Carla/SimDrive/SimDriveDriverView.h"
 #include "Carla/SimDrive/SimDriveCabin.h"
+#include "Carla/SimDrive/SimDriveCalibrator.h"
 #include "Carla.h"
 #include "Carla/Actor/CarlaActor.h"
 #include "Carla/Game/CarlaEpisode.h"
@@ -19,6 +20,10 @@
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
 #include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
+#include "InputCoreTypes.h"
+#include "Misc/Paths.h"
+#include "Subsystems/GameInstanceSubsystem.h"
 #include <util/ue-header-guard-end.h>
 
 namespace
@@ -40,6 +45,10 @@ namespace
       TEXT("mixed reality: simulation only through the openings, transparent (passthrough) elsewhere, ")
       TEXT("and the ego vehicle is hidden from the driver. Empty: full virtual view."),
       ECVF_Default);
+
+  TAutoConsoleVariable<int32> CVarCalib(
+      TEXT("simdrive.Calib"), 0,
+      TEXT("1: in-headset calibration of the real cockpit's windows (also F8). Saved to Saved/SimDrive/cabina.json."));
 
   TAutoConsoleVariable<float> CVarCabinDebug(
       TEXT("simdrive.Cabin.Debug"), 0.0f,
@@ -157,6 +166,11 @@ void USimDriveDriverViewSubsystem::Attach(AActor &Target)
   Player->SetViewTarget(NewView);
   Vehicle = &Target;
   View = NewView;
+  if (CVarCabin.GetValueOnGameThread().IsEmpty() && FPaths::FileExists(FSimDriveCalibration::DefaultPath()))
+  {
+    // persistence: the cockpit calibrated in the headset loads by itself on every start
+    CVarCabin->Set(*FSimDriveCalibration::DefaultPath(), ECVF_SetByCode);
+  }
   if (!CVarCabin.GetValueOnGameThread().IsEmpty())
   {
     AttachCabin(Target, *NewView, *Player);
@@ -205,6 +219,12 @@ void USimDriveDriverViewSubsystem::AttachCabin(AActor &Target, ASimDriveDriverVi
   }
   NewCabin->Openings->SetRenderInMainPass(CVarShowOpenings.GetValueOnGameThread() != 0);
   Cabin = NewCabin;
+  SetupMask(Target, NewView, Player);
+  UE_LOG(LogCarla, Log, TEXT("SimDrive: mixed-reality cabin from %s"), *Path);
+}
+
+void USimDriveDriverViewSubsystem::SetupMask(AActor &Target, ASimDriveDriverView &NewView, APlayerController &Player)
+{
   // The real cockpit replaces the virtual one: hide the ego car from the driver (not from mirrors).
   // Only its own primitives: HiddenActors would also hide everything attached to it (the cabin).
   TInlineComponentArray<UPrimitiveComponent *> CarPrimitives;
@@ -223,7 +243,91 @@ void USimDriveDriverViewSubsystem::AttachCabin(AActor &Target, ASimDriveDriverVi
   {
     UE_LOG(LogCarla, Warning, TEXT("SimDrive: mask material %s not found"), MaskMaterialPath);
   }
-  UE_LOG(LogCarla, Log, TEXT("SimDrive: mixed-reality cabin from %s"), *Path);
+  StartPassthrough();
+}
+
+void USimDriveDriverViewSubsystem::StartPassthrough()
+{
+  if (bPassthroughStarted || GEngine == nullptr || !GEngine->IsStereoscopic3D())
+  {
+    return;
+  }
+  UWorld *World = GetWorld();
+  UGameInstance *Game = World != nullptr ? World->GetGameInstance() : nullptr;
+  UClass *Class = FindObject<UClass>(nullptr, TEXT("/Script/OculusXRPassthrough.OculusXRPassthroughSubsystem"));
+  UGameInstanceSubsystem *Passthrough = (Game != nullptr && Class != nullptr) ? Game->GetSubsystemBase(Class) : nullptr;
+  UFunction *Init = Passthrough != nullptr ? Passthrough->FindFunction(TEXT("InitializePersistentPassthrough")) : nullptr;
+  if (Init == nullptr)
+  {
+    UE_LOG(LogCarla, Warning, TEXT("SimDrive: Meta XR passthrough not available (no real cabin behind the mask)"));
+    return;
+  }
+  // default parameters: visible, reconstructed layer, underlay (behind the transparent mask)
+  uint8 *Params = static_cast<uint8 *>(FMemory_Alloca(Init->ParmsSize));
+  FMemory::Memzero(Params, Init->ParmsSize);
+  for (TFieldIterator<FProperty> It(Init); It && It->HasAnyPropertyFlags(CPF_Parm); ++It)
+  {
+    It->InitializeValue_InContainer(Params);
+  }
+  Passthrough->ProcessEvent(Init, Params);
+  for (TFieldIterator<FProperty> It(Init); It && It->HasAnyPropertyFlags(CPF_Parm); ++It)
+  {
+    It->DestroyValue_InContainer(Params);
+  }
+  bPassthroughStarted = true;
+  UE_LOG(LogCarla, Log, TEXT("SimDrive: Meta XR persistent passthrough started (underlay)"));
+}
+
+void USimDriveDriverViewSubsystem::UpdateCalibration()
+{
+  UWorld *World = GetWorld();
+  APlayerController *Player = World != nullptr ? World->GetFirstPlayerController() : nullptr;
+  if (Player != nullptr && Player->WasInputKeyJustPressed(EKeys::F8))
+  {
+    CVarCalib->Set(CVarCalib.GetValueOnGameThread() == 0 ? 1 : 0, ECVF_SetByConsole);
+  }
+  const bool bWanted = CVarCalib.GetValueOnGameThread() != 0;
+  ASimDriveCalibrator *Active = Calibrator.Get();
+  if (Active != nullptr && (Active->IsFinished() || !bWanted))
+  {
+    if (Active->IsFinished())
+    {
+      CVarCabin->Set(*FSimDriveCalibration::DefaultPath(), ECVF_SetByCode);  // what is on screen now
+      CVarCalib->Set(0, ECVF_SetByCode);
+    }
+    Active->Destroy();
+    Calibrator.Reset();
+    return;
+  }
+  if (Active != nullptr || !bWanted || !View.IsValid() || !Vehicle.IsValid() || Player == nullptr)
+  {
+    return;
+  }
+  // a cabin in tracking space to draw the openings into (a fresh one when there is none, or when
+  // the current one belongs to a virtual car)
+  ASimDriveCabin *Target = Cabin.Get();
+  if (Target == nullptr || !Target->GetCalibration().IsStage())
+  {
+    if (Target != nullptr)
+    {
+      Target->Destroy();
+    }
+    FActorSpawnParameters Params;
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    Target = World->SpawnActor<ASimDriveCabin>(ASimDriveCabin::StaticClass(), View->GetActorTransform(), Params);
+    Target->AttachToActor(View.Get(), FAttachmentTransformRules::SnapToTargetNotIncludingScale);
+    Cabin = Target;
+    if (MaskMaterial == nullptr)
+    {
+      SetupMask(*Vehicle, *View, *Player);
+    }
+  }
+  FActorSpawnParameters Params;
+  Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+  ASimDriveCalibrator *NewCalibrator = World->SpawnActor<ASimDriveCalibrator>(
+      ASimDriveCalibrator::StaticClass(), View->GetActorTransform(), Params);
+  NewCalibrator->Begin(*View, *Target, Target->GetCalibration());
+  Calibrator = NewCalibrator;
 }
 
 void USimDriveDriverViewSubsystem::UpdateCabinDebug()
@@ -255,6 +359,11 @@ void USimDriveDriverViewSubsystem::Release()
       Player->HiddenPrimitiveComponents.Remove(Primitive);
     }
   }
+  if (ASimDriveCalibrator *OldCalibrator = Calibrator.Get())
+  {
+    OldCalibrator->Destroy();
+  }
+  Calibrator.Reset();
   if (ASimDriveCabin *OldCabin = Cabin.Get())
   {
     OldCabin->Destroy();
@@ -279,6 +388,7 @@ void USimDriveDriverViewSubsystem::Tick(float DeltaTime)
   {
     View->Camera->SetFieldOfView(CVarFov.GetValueOnGameThread());
     UpdateCabinDebug();
+    UpdateCalibration();
     if (ASimDriveCabin *ActiveCabin = Cabin.Get())
     {
       // eye = the driver camera (includes the HMD pose in VR; one frame old at this point)

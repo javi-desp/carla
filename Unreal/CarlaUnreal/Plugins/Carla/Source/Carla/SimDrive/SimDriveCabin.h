@@ -66,6 +66,12 @@ public:
 
   int32 NumMirrors() const { return Mirrors.Num(); }
 
+  /// Replaces the openings (live preview while calibrating). Stage-space openings grow by MarginCm.
+  int32 SetOpenings(const TArray<FSimDriveShape> &Windows, bool bStage, double MarginCm);
+
+  /// Takes a calibration made in the headset (openings only; mirrors keep their current state).
+  void SetCalibration(const FSimDriveCalibration &NewCalibration);
+
   /// The loaded cabin file: "vehicle" frame (virtual car) or "stage" (real cockpit calibrated in the
   /// headset, points in tracking space: the cabin must then hang from the driver view's origin).
   const FSimDriveCalibration &GetCalibration() const { return Calibration; }
