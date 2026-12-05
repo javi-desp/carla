@@ -10,6 +10,8 @@
 #include "GameFramework/Actor.h"
 #include <util/ue-header-guard-end.h>
 
+#include "Carla/SimDrive/SimDriveCalibration.h"
+
 #include "SimDriveCabin.generated.h"
 
 class UProceduralMeshComponent;
@@ -64,6 +66,10 @@ public:
 
   int32 NumMirrors() const { return Mirrors.Num(); }
 
+  /// The loaded cabin file: "vehicle" frame (virtual car) or "stage" (real cockpit calibrated in the
+  /// headset, points in tracking space: the cabin must then hang from the driver view's origin).
+  const FSimDriveCalibration &GetCalibration() const { return Calibration; }
+
   UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "SimDrive")
   TObjectPtr<UProceduralMeshComponent> Openings;
 
@@ -73,4 +79,6 @@ private:
 
   UPROPERTY()
   TArray<FSimDriveMirror> Mirrors;
+
+  FSimDriveCalibration Calibration;
 };

@@ -18,6 +18,7 @@
 #include "Materials/MaterialInterface.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
+#include "Engine/Engine.h"
 #include <util/ue-header-guard-end.h>
 
 namespace
@@ -180,7 +181,28 @@ void USimDriveDriverViewSubsystem::AttachCabin(AActor &Target, ASimDriveDriverVi
     UE_LOG(LogCarla, Warning, TEXT("SimDrive: no cabin openings from %s; keeping the full virtual view"), *Path);
     return;
   }
-  NewCabin->AttachToActor(&Target, FAttachmentTransformRules::SnapToTargetNotIncludingScale);
+  const FSimDriveCalibration &Calib = NewCabin->GetCalibration();
+  if (Calib.IsStage())
+  {
+    // Real cockpit calibrated in the headset: the openings are in tracking space, so they hang from
+    // the tracking origin (the driver view's root, parent of the HMD-locked camera) and match the
+    // real glass by construction. The root goes where the reference eye lands on the virtual seat.
+    NewCabin->AttachToActor(&NewView, FAttachmentTransformRules::SnapToTargetNotIncludingScale);
+    NewView.SetActorRelativeTransform(Calib.TrackingToVehicle(SeatLocation(Target)));
+    const bool bHmd = GEngine != nullptr && GEngine->IsStereoscopic3D();
+    if (!bHmd)
+    {
+      // on a monitor (no head tracking) look from the reference eye, forward
+      NewView.Camera->SetRelativeLocation(Calib.Eye);
+      NewView.Camera->SetRelativeRotation(FRotator(0.0, FMath::RadiansToDegrees(FMath::Atan2(Calib.Forward.Y, Calib.Forward.X)), 0.0));
+    }
+    UE_LOG(LogCarla, Log, TEXT("SimDrive: calibrated cockpit (stage space): tracking origin at %s in the vehicle"),
+        *NewView.GetRootComponent()->GetRelativeTransform().ToString());
+  }
+  else
+  {
+    NewCabin->AttachToActor(&Target, FAttachmentTransformRules::SnapToTargetNotIncludingScale);
+  }
   NewCabin->Openings->SetRenderInMainPass(CVarShowOpenings.GetValueOnGameThread() != 0);
   Cabin = NewCabin;
   // The real cockpit replaces the virtual one: hide the ego car from the driver (not from mirrors).

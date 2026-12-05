@@ -43,41 +43,22 @@ ASimDriveCabin::ASimDriveCabin(const FObjectInitializer &ObjectInitializer)
 int32 ASimDriveCabin::LoadFromFile(const FString &Path)
 {
   Openings->ClearAllMeshSections();
-  FString Text;
-  if (!FFileHelper::LoadFileToString(Text, *Path))
+  FString Error;
+  if (!Calibration.Load(Path, &Error))
   {
-    UE_LOG(LogCarla, Warning, TEXT("SimDrive: cannot read cabin file %s"), *Path);
-    return 0;
-  }
-  TSharedPtr<FJsonObject> Root;
-  if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Root) || !Root.IsValid())
-  {
-    UE_LOG(LogCarla, Warning, TEXT("SimDrive: invalid cabin JSON %s"), *Path);
-    return 0;
-  }
-  const TSharedPtr<FJsonObject> *Windows = nullptr;
-  if (!Root->TryGetObjectField(TEXT("windows"), Windows))
-  {
-    UE_LOG(LogCarla, Warning, TEXT("SimDrive: cabin JSON %s has no \"windows\""), *Path);
+    UE_LOG(LogCarla, Warning, TEXT("SimDrive: cabin file: %s"), *Error);
     return 0;
   }
   int32 Section = 0;
-  for (const auto &Window : (*Windows)->Values)
+  for (const FSimDriveShape &Window : Calibration.Windows)
   {
-    const TArray<TSharedPtr<FJsonValue>> *Points = nullptr;
-    if (!Window.Value->TryGetArray(Points) || Points->Num() < 3)
+    // a real cockpit calibrated in the headset: grow each opening by the margin (rubber seal)
+    TArray<FVector> Vertices = Calibration.IsStage()
+        ? SimDriveCalibrationMath::CleanOpening(Window.Points, Calibration.MarginCm)
+        : Window.Points;
+    if (Vertices.Num() < 3)
     {
       continue;
-    }
-    TArray<FVector> Vertices;
-    for (const TSharedPtr<FJsonValue> &Point : *Points)
-    {
-      const TArray<TSharedPtr<FJsonValue>> &P = Point->AsArray();
-      if (P.Num() == 3)
-      {
-        // metres in CARLA's vehicle frame -> centimetres in the actor's local frame (same axes)
-        Vertices.Add(FVector(P[0]->AsNumber(), P[1]->AsNumber(), P[2]->AsNumber()) * 100.0);
-      }
     }
     // Convex polygon (hull order): triangle fan, both windings so it shows from any side.
     TArray<int32> Triangles;
@@ -86,25 +67,17 @@ int32 ASimDriveCabin::LoadFromFile(const FString &Path)
       Triangles.Append({0, I, I + 1, 0, I + 1, I});
     }
     Openings->CreateMeshSection(Section++, Vertices, Triangles, {}, {}, {}, {}, false);
-    UE_LOG(LogCarla, Log, TEXT("SimDrive: cabin opening '%s' with %d vertices"), *Window.Key, Vertices.Num());
+    UE_LOG(LogCarla, Log, TEXT("SimDrive: cabin opening '%s' with %d vertices (%s frame)"),
+        *Window.Name, Vertices.Num(), *Calibration.Space);
   }
-  const TSharedPtr<FJsonObject> *MirrorsJson = nullptr;
-  if (Section > 0 && Root->TryGetObjectField(TEXT("mirrors"), MirrorsJson))
+  if (Section > 0)
   {
-    for (const auto &Mirror : (*MirrorsJson)->Values)
+    for (const FSimDriveShape &Mirror : Calibration.Mirrors)
     {
-      const TArray<TSharedPtr<FJsonValue>> *Points = nullptr;
-      if (!Mirror.Value->TryGetArray(Points) || Points->Num() != 4)
+      if (Mirror.Points.Num() == 4)
       {
-        continue;
+        AddMirror(Mirror.Name, Mirror.Points);
       }
-      TArray<FVector> Corners;
-      for (const TSharedPtr<FJsonValue> &Point : *Points)
-      {
-        const TArray<TSharedPtr<FJsonValue>> &P = Point->AsArray();
-        Corners.Add(FVector(P[0]->AsNumber(), P[1]->AsNumber(), P[2]->AsNumber()) * 100.0);
-      }
-      AddMirror(FString(Mirror.Key), Corners);
     }
   }
   return Section;
