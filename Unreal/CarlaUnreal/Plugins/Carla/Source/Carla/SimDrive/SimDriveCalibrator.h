@@ -77,6 +77,7 @@ private:
   void Finish();
   void GoTo(int32 Index);
   void UpdateText();
+  void PlaceText(bool bForce);
   void UpdateMarkers();
   void Preview();
 
@@ -88,6 +89,9 @@ private:
   FSimDriveCalibration Calib;
   FString Message;
   bool bFinished = false;
+  /// Fresh calibration: the reference eye is (re)taken from the real head once VR is on and tracking.
+  bool bEyeFromHead = false;
+  int32 TrackedFrames = 0;
 
   UPROPERTY()
   TArray<TObjectPtr<UStaticMeshComponent>> Markers;

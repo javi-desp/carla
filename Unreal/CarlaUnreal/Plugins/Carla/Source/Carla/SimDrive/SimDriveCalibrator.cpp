@@ -85,6 +85,7 @@ void ASimDriveCalibrator::Begin(ASimDriveDriverView &InView, ASimDriveCabin &InC
     // fresh calibration: the head where it is now is the reference eye (refined in the "eye" step)
     Calib = FSimDriveCalibration();
     Calib.Space = TEXT("stage");
+    bEyeFromHead = true;
     Calib.Eye = HeadPosition();
     const FVector Look = InView.Camera->GetRelativeRotation().Vector();
     Calib.Forward = FVector(Look.X, Look.Y, 0.0).GetSafeNormal();
@@ -320,12 +321,30 @@ void ASimDriveCalibrator::UpdateText()
       Current + 1, Steps.Num(), Points.Num(), Calib.MarginCm);
   Text->SetText(FText::FromString(TEXT("SIMDRIVE · CALIBRACIÓN\n") + Instruction + TEXT("\n") + Status +
       (Message.IsEmpty() ? FString() : TEXT("\n") + Message)));
-  // floating 70 cm in front of the head, a little low, facing the driver
-  if (const ASimDriveDriverView *V = View.Get())
+  PlaceText(true);
+}
+
+void ASimDriveCalibrator::PlaceText(bool bForce)
+{
+  // floating 70 cm in front of the head, a little low, facing the driver; it follows the head lazily
+  // (only when the head moved or turned away), so it can be read without jittering
+  const ASimDriveDriverView *V = View.Get();
+  if (V == nullptr)
   {
-    const FTransform Head = V->Camera->GetRelativeTransform();
-    const FVector Look = FVector(Head.GetRotation().Vector().X, Head.GetRotation().Vector().Y, 0.0).GetSafeNormal();
-    const FVector Where = Head.GetLocation() + Look * 70.0 + FVector(0, 0, -12);
+    return;
+  }
+  const FTransform Head = V->Camera->GetRelativeTransform();
+  const FVector Gaze = Head.GetRotation().Vector();
+  FVector Look = FVector(Gaze.X, Gaze.Y, 0.0).GetSafeNormal();
+  if (Look.IsNearlyZero())
+  {
+    Look = FVector::ForwardVector;
+  }
+  const FVector Where = Head.GetLocation() + Look * 70.0 + FVector(0, 0, -12);
+  const FVector ToText = (Text->GetRelativeLocation() - Head.GetLocation()).GetSafeNormal();
+  const bool bAway = FVector::DotProduct(ToText, Gaze) < 0.82;  // more than ~35 degrees off the gaze
+  if (bForce || bAway || FVector::Dist(Text->GetRelativeLocation(), Where) > 30.0)
+  {
     Text->SetRelativeLocation(Where);
     Text->SetRelativeRotation((-Look).Rotation());
   }
@@ -338,6 +357,24 @@ void ASimDriveCalibrator::Tick(float DeltaSeconds)
   {
     return;
   }
+  if (bEyeFromHead && GEngine != nullptr && GEngine->IsStereoscopic3D() && !HeadPosition().IsNearlyZero())
+  {
+    // VR just came on: wait a few tracked frames, then the head is the reference eye (until the
+    // "eye" step refines it) so the virtual car sits around the driver, not under the road
+    if (++TrackedFrames > 30)
+    {
+      bEyeFromHead = false;
+      Calib.Eye = HeadPosition();
+      const FVector Look = View->Camera->GetRelativeRotation().Vector();
+      const FVector Flat(Look.X, Look.Y, 0.0);
+      Calib.Forward = Flat.IsNearlyZero() ? FVector::ForwardVector : Flat.GetSafeNormal();
+      Preview();
+      PlaceText(true);
+      UE_LOG(LogCarla, Log, TEXT("SimDrive calib: reference eye from the headset %s, forward %s"),
+          *Calib.Eye.ToString(), *Calib.Forward.ToString());
+    }
+  }
+  PlaceText(false);
   if (Pressed({TEXT("OculusTouch_Right_Trigger_Click"), TEXT("SpaceBar")}))
   {
     AddPoint();

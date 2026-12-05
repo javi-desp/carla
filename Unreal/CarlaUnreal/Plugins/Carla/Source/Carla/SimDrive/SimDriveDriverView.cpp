@@ -24,6 +24,7 @@
 #include "InputCoreTypes.h"
 #include "Misc/Paths.h"
 #include "Subsystems/GameInstanceSubsystem.h"
+#include "StereoRendering.h"
 #include <util/ue-header-guard-end.h>
 
 namespace
@@ -45,6 +46,11 @@ namespace
       TEXT("mixed reality: simulation only through the openings, transparent (passthrough) elsewhere, ")
       TEXT("and the ego vehicle is hidden from the driver. Empty: full virtual view."),
       ECVF_Default);
+
+  TAutoConsoleVariable<float> CVarVrStartDelay(
+      TEXT("simdrive.VR.StartDelay"), 0.0f,
+      TEXT("Seconds after start-up to switch on stereo / the XR session (0 = off). Launch without -vr: the ")
+      TEXT("Meta XR Simulator drops a session whose app stalls for ~2 s, and CARLA stalls while loading."));
 
   TAutoConsoleVariable<int32> CVarCalib(
       TEXT("simdrive.Calib"), 0,
@@ -376,6 +382,14 @@ void USimDriveDriverViewSubsystem::Release()
 
 void USimDriveDriverViewSubsystem::Tick(float DeltaTime)
 {
+  const float StereoDelay = CVarVrStartDelay.GetValueOnGameThread();
+  if (StereoDelay > 0.0f && !bStereoRequested && GetWorld() != nullptr && GetWorld()->GetTimeSeconds() > StereoDelay
+      && GEngine != nullptr && GEngine->StereoRenderingDevice.IsValid())
+  {
+    bStereoRequested = true;
+    GEngine->StereoRenderingDevice->EnableStereo(true);
+    UE_LOG(LogCarla, Log, TEXT("SimDrive: stereo / XR session switched on after %.0f s"), StereoDelay);
+  }
   if (CVarDriverView.GetValueOnGameThread() == 0)
   {
     if (View.IsValid())
@@ -388,6 +402,10 @@ void USimDriveDriverViewSubsystem::Tick(float DeltaTime)
   {
     View->Camera->SetFieldOfView(CVarFov.GetValueOnGameThread());
     UpdateCabinDebug();
+    if (MaskMaterial != nullptr && !bPassthroughStarted)
+    {
+      StartPassthrough();  // VR may come on after the view (simdrive.VR.StartDelay)
+    }
     UpdateCalibration();
     if (ASimDriveCabin *ActiveCabin = Cabin.Get())
     {
