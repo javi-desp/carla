@@ -53,6 +53,8 @@ public:
 
   virtual void Tick(float DeltaSeconds) override;
 
+  virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+
   /// Saved to disk in the last "save" step (the owner reloads the cabin and ends the mode).
   bool IsFinished() const { return bFinished; }
 
@@ -101,6 +103,7 @@ private:
   void SaveAnchor(const FString &Path);
   /// Menu: buttons and status from the current state; true while the ray points at it.
   void UpdateMenu();
+  void UpdateMenuWidget(USimDriveCalibMenu &Widget);
   bool PointingAtMenu() const;
 
   TWeakObjectPtr<ASimDriveDriverView> View;
@@ -123,4 +126,8 @@ private:
 
   UPROPERTY()
   TObjectPtr<UStaticMesh> SphereMesh;
+
+  /// simdrive.Calib.MenuOnScreen: the same menu flat on the screen (monitor check).
+  UPROPERTY()
+  TObjectPtr<USimDriveCalibMenu> ScreenMenu;
 };

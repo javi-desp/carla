@@ -616,16 +616,20 @@ void FSimDriveCalibration::Transform(const FTransform &T)
   }
 }
 
-bool FSimDriveCalibration::RealignWithMarks(const TArray<FVector> &TouchedNow, double MaxErrorCm, double &OutErrorCm)
+bool FSimDriveCalibration::RealignWithMarks(const TArray<FVector> &TouchedNow, double MaxErrorCm, double &OutErrorCm,
+    FString *OutWhy, double MaxTiltDeg)
 {
+  auto Why = [OutWhy](const FString &Text) { if (OutWhy != nullptr) { *OutWhy = Text; } };
   OutErrorCm = -1.0;
   if (Marks.Num() != 3 || TouchedNow.Num() != 3)
   {
+    Why(TEXT("no three saved marks"));
     return false;
   }
   FTransform T;
   if (!SimDriveCalibrationMath::RigidFromPoints(Marks, TouchedNow, T))
   {
+    Why(TEXT("the touched marks are in a line"));
     return false;
   }
   OutErrorCm = 0.0;
@@ -633,12 +637,42 @@ bool FSimDriveCalibration::RealignWithMarks(const TArray<FVector> &TouchedNow, d
   {
     OutErrorCm = FMath::Max(OutErrorCm, FVector::Dist(T.TransformPosition(Marks[I]), TouchedNow[I]));
   }
+  const double TiltDeg = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(
+      FVector::DotProduct(T.TransformVectorNoScale(FVector::UpVector), FVector::UpVector), -1.0, 1.0)));
+  if (TiltDeg > MaxTiltDeg)
+  {
+    Why(FString::Printf(TEXT("the fit tilts the cabin %.0f deg: wrong order"), TiltDeg));
+    return false;
+  }
   if (OutErrorCm > MaxErrorCm)
   {
+    Why(FString::Printf(TEXT("%.1f cm off: wrong order or a mark moved"), OutErrorCm));
     return false;
   }
   Transform(T);
   return true;
+}
+
+FString FSimDriveCalibration::CheckMarks(const TArray<FVector> &M)
+{
+  if (M.Num() != 3)
+  {
+    return TEXT("hacen falta 3 marcas");
+  }
+  const double D[3] = {FVector::Dist(M[0], M[1]), FVector::Dist(M[1], M[2]), FVector::Dist(M[2], M[0])};
+  const double Shortest = FMath::Min3(D[0], D[1], D[2]);
+  if (Shortest < 20.0)
+  {
+    return FString::Printf(TEXT("dos marcas a %.0f cm: sepáralas al menos 20 cm"), Shortest);
+  }
+  // sides of similar length: touching them in another order could still fit
+  const double Gap = FMath::Min3(FMath::Abs(D[0] - D[1]), FMath::Abs(D[1] - D[2]), FMath::Abs(D[2] - D[0]));
+  if (Gap < 8.0)
+  {
+    return FString::Printf(TEXT("triángulo casi simétrico (lados de %.0f, %.0f y %.0f cm): mueve una marca para que los tres lados sean distintos"),
+        D[0], D[1], D[2]);
+  }
+  return FString();
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -732,25 +766,33 @@ namespace
     Check(bSame, TEXT("cabina.json save/load round trip"));
     IFileManager::Get().Delete(*Path);
     // the whole calibration re-aligned with the marks touched again: windows, eye and anchor follow
+    // (the windscreen in the cabin's own frame, within a metre of the marks as in a real cockpit)
     {
       FSimDriveCalibration R = Cal;
-      R.Windows = {{TEXT("delantera"), TruthT}};
+      R.Windows = {{TEXT("delantera"), Truth}};
       double Err = 0.0;
-      const bool bOk = R.RealignWithMarks(MarksNow, 2.0, Err);
+      const bool bOk = R.RealignWithMarks(MarksNow, 3.0, Err);
       double WinErr = 0.0;
-      for (int32 I = 0; I < TruthT.Num(); ++I)
+      for (int32 I = 0; I < Truth.Num(); ++I)
       {
-        WinErr = FMath::Max(WinErr, FVector::Dist(R.Windows[0].Points[I], Moved.TransformPosition(TruthT[I])));
+        WinErr = FMath::Max(WinErr, FVector::Dist(R.Windows[0].Points[I], Moved.TransformPosition(Truth[I])));
       }
       const double EyeErr = FVector::Dist(R.Eye, Moved.TransformPosition(Cal.Eye));
       const double AnchorErr = FVector::Dist(R.AnchorPose.GetLocation(), Moved.TransformPosition(Cal.AnchorPose.GetLocation()));
       Check(bOk && Err < 1.0 && WinErr < 1.0 && EyeErr < 1.0 && AnchorErr < 1.0, FString::Printf(
           TEXT("realign with marks: residual %.2f cm, window %.2f, eye %.2f, anchor %.2f cm"), Err, WinErr, EyeErr, AnchorErr));
-      // marks touched in the wrong order: refused, nothing moves
-      FSimDriveCalibration W = Cal;
-      const TArray<FVector> Swapped = {MarksNow[1], MarksNow[0], MarksNow[2]};
-      const bool bRefused = !W.RealignWithMarks(Swapped, 2.0, Err) && (W.Eye - Cal.Eye).IsNearlyZero();
-      Check(bRefused, FString::Printf(TEXT("realign refuses marks in the wrong order (residual %.1f cm)"), Err));
+      // marks touched in the wrong order, with the production limit (3 cm): every swap refused
+      for (const TArray<int32> &Order : TArray<TArray<int32>>{{1, 0, 2}, {0, 2, 1}, {2, 1, 0}, {1, 2, 0}, {2, 0, 1}})
+      {
+        FSimDriveCalibration W = Cal;
+        const TArray<FVector> Swapped = {MarksNow[Order[0]], MarksNow[Order[1]], MarksNow[Order[2]]};
+        FString Why;
+        const bool bRefused = !W.RealignWithMarks(Swapped, 3.0, Err, &Why) && (W.Eye - Cal.Eye).IsNearlyZero();
+        Check(bRefused, FString::Printf(TEXT("realign refuses marks in order %d%d%d (%s)"), Order[0], Order[1], Order[2], *Why));
+      }
+      Check(!FSimDriveCalibration::CheckMarks(Marks).IsEmpty(), FString::Printf(TEXT("near-symmetric test marks are flagged: %s"),
+          *FSimDriveCalibration::CheckMarks(Marks)));
+      Check(FSimDriveCalibration::CheckMarks({{20, -40, 90}, {25, 45, 92}, {0, -10, 50}}).IsEmpty(), TEXT("well spread marks pass the check"));
     }
     // anchor displacement: a point fixed to the anchor follows it
     {

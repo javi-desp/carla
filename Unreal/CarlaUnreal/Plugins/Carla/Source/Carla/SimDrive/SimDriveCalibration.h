@@ -57,10 +57,17 @@ struct CARLA_API FSimDriveCalibration
 
   /// Re-alignment with the three fixed marks touched again now (same order as at calibration): fits
   /// the rigid transform from the saved marks to these and applies it. OutErrorCm is the largest
-  /// distance left between a saved mark and the touched one. False (nothing changed) without three
-  /// saved marks, with degenerate points, or if the error is over MaxErrorCm (wrong order or a mark
-  /// that moved).
-  bool RealignWithMarks(const TArray<FVector> &TouchedNow, double MaxErrorCm, double &OutErrorCm);
+  /// distance left between a saved mark and the touched one. False (nothing changed, OutWhy says why)
+  /// without three saved marks, with degenerate points, if the error is over MaxErrorCm (a mark that
+  /// moved) or if the fit tilts the cabin more than MaxTiltDeg: the headset's tracking space only turns
+  /// about the vertical, and marks touched in the wrong order fit with a flip (a nearly symmetric
+  /// triangle can leave only ~2 cm of error).
+  bool RealignWithMarks(const TArray<FVector> &TouchedNow, double MaxErrorCm, double &OutErrorCm,
+      FString *OutWhy = nullptr, double MaxTiltDeg = 10.0);
+
+  /// Empty if the three marks are usable for re-alignment; otherwise what is wrong with them (too
+  /// close together, or so symmetric that a wrong order could fit).
+  static FString CheckMarks(const TArray<FVector> &Marks);
 
   /// Default location of the calibration file: <Project>/Saved/SimDrive/cabina.json.
   static FString DefaultPath();

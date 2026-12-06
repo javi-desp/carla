@@ -17,7 +17,7 @@
 
 namespace
 {
-  const FLinearColor Panel(0.02f, 0.03f, 0.05f, 0.92f);
+  const FLinearColor Panel(0.03f, 0.05f, 0.09f, 0.9f);
   const FLinearColor Accent(1.0f, 0.86f, 0.3f);
   const FLinearColor Done(0.45f, 0.9f, 0.5f);
 

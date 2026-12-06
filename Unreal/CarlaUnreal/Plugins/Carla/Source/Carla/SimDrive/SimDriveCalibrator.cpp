@@ -31,6 +31,15 @@ namespace
       TEXT("simdrive.Calib.Windows"), TEXT("delantera,izquierda,derecha,trasera"),
       TEXT("Windows to calibrate, in order (comma separated names)."));
 
+  TAutoConsoleVariable<float> CVarMenuBrightness(
+      TEXT("simdrive.Calib.MenuBrightness"), 60.0f,
+      TEXT("Brightness of the 3D calibration menu: the panel goes through the scene's exposure, which in daylight ")
+      TEXT("makes an unlit panel dark (1 = as drawn)."));
+
+  TAutoConsoleVariable<int32> CVarMenuOnScreen(
+      TEXT("simdrive.Calib.MenuOnScreen"), 0,
+      TEXT("1: also show the calibration menu flat on the screen (to check it on a monitor)."));
+
   TAutoConsoleVariable<FString> CVarCalibTip(
       TEXT("simdrive.Calib.Tip"), TEXT("4,0,0"),
       TEXT("Controller tip offset in the controller's aim frame (cm, x forward)."));
@@ -81,8 +90,9 @@ ASimDriveCalibrator::ASimDriveCalibrator(const FObjectInitializer &ObjectInitial
   Menu->SetDrawSize(FVector2D(640.0, 520.0));
   Menu->SetRelativeScale3D(FVector(0.05));
   Menu->SetRelativeLocation(FVector(0.0, 36.0, -4.0));
+  Menu->SetBlendMode(EWidgetBlendMode::Transparent);
   Menu->SetWidgetClass(USimDriveCalibMenu::StaticClass());
-  Menu->SetTwoSided(true);
+  Menu->SetTwoSided(false);
   Menu->SetRenderCustomDepth(true);  // visible through the mixed-reality mask (stencil 1)
   Menu->SetCustomDepthStencilValue(1);
   Menu->SetCastShadow(false);
@@ -138,6 +148,19 @@ void ASimDriveCalibrator::Begin(ASimDriveDriverView &InView, ASimDriveCabin &InC
   Steps.Add({EStep::Save, TEXT("guardar")});
   Preview();
   GoTo(0);
+  if (CVarMenuOnScreen.GetValueOnGameThread() != 0)
+  {
+    if (APlayerController *Player = GetWorld()->GetFirstPlayerController())
+    {
+      if (USimDriveCalibMenu *Flat = CreateWidget<USimDriveCalibMenu>(Player, USimDriveCalibMenu::StaticClass()))
+      {
+        Flat->AddToViewport(10);
+        Flat->SetPositionInViewport(FVector2D(20.0, 60.0));
+        Flat->SetDesiredSizeInViewport(FVector2D(640.0, 520.0));
+        ScreenMenu = Flat;
+      }
+    }
+  }
   UE_LOG(LogCarla, Log, TEXT("SimDrive calib: started (%d steps)"), Steps.Num());
 }
 
@@ -256,8 +279,18 @@ void ASimDriveCalibrator::Finish()
         Message = TEXT("Toca las 3 marcas (pegatinas) en orden");
         return;
       }
+      const FString Problem = FSimDriveCalibration::CheckMarks(Points);
+      if (!Problem.IsEmpty())
+      {
+        // usable but risky for re-alignment: say so; A again keeps them anyway
+        if (Message != Problem)
+        {
+          Message = Problem;
+          return;
+        }
+      }
       Calib.Marks = Points;
-      Message = TEXT("Marcas guardadas");
+      Message = Problem.IsEmpty() ? TEXT("Marcas guardadas") : TEXT("Marcas guardadas (con aviso)");
       GoTo(Current + 1);
       return;
     }
@@ -295,12 +328,13 @@ void ASimDriveCalibrator::Finish()
         return;
       }
       double ErrorCm = 0.0;
-      if (!Calib.RealignWithMarks(Points, 3.0, ErrorCm))
+      FString Why;
+      if (!Calib.RealignWithMarks(Points, 3.0, ErrorCm, &Why))
       {
         Message = ErrorCm < 0.0
             ? TEXT("Las marcas están en línea: vuelve a tocarlas (B deshacer)")
-            : FString::Printf(TEXT("No encajan (%.1f cm): ¿el orden es el mismo? ¿se ha movido una marca?"), ErrorCm);
-        UE_LOG(LogCarla, Warning, TEXT("SimDrive calib: re-alignment refused, residual %.1f cm"), ErrorCm);
+            : TEXT("No encajan: ¿el orden es el mismo que al calibrar? ¿se ha movido una marca? (B deshacer)");
+        UE_LOG(LogCarla, Warning, TEXT("SimDrive calib: re-alignment refused: %s"), *Why);
         return;
       }
       Preview();
@@ -357,6 +391,16 @@ void ASimDriveCalibrator::SaveAnchor(const FString &Path)
       });
 }
 
+void ASimDriveCalibrator::EndPlay(const EEndPlayReason::Type Reason)
+{
+  if (ScreenMenu != nullptr)
+  {
+    ScreenMenu->RemoveFromParent();
+    ScreenMenu = nullptr;
+  }
+  Super::EndPlay(Reason);
+}
+
 bool ASimDriveCalibrator::PointingAtMenu() const
 {
   return Pointer != nullptr && RightHand->IsTracked() && Pointer->IsOverInteractableWidget();
@@ -364,11 +408,18 @@ bool ASimDriveCalibrator::PointingAtMenu() const
 
 void ASimDriveCalibrator::UpdateMenu()
 {
-  USimDriveCalibMenu *Widget = Menu != nullptr ? Cast<USimDriveCalibMenu>(Menu->GetUserWidgetObject()) : nullptr;
-  if (Widget == nullptr)
+  for (USimDriveCalibMenu *Widget : {Menu != nullptr ? Cast<USimDriveCalibMenu>(Menu->GetUserWidgetObject()) : nullptr, ScreenMenu.Get()})
   {
-    return;
+    if (Widget != nullptr)
+    {
+      UpdateMenuWidget(*Widget);
+    }
   }
+}
+
+void ASimDriveCalibrator::UpdateMenuWidget(USimDriveCalibMenu &W)
+{
+  USimDriveCalibMenu *Widget = &W;
   if (!Widget->OnStep)
   {
     TWeakObjectPtr<ASimDriveCalibrator> Self = this;
@@ -586,4 +637,6 @@ void ASimDriveCalibrator::Tick(float DeltaSeconds)
   }
   UpdateText();
   UpdateMenu();
+  const float Brightness = CVarMenuBrightness.GetValueOnGameThread();
+  Menu->SetTintColorAndOpacity(FLinearColor(Brightness, Brightness, Brightness, 1.0f));
 }
