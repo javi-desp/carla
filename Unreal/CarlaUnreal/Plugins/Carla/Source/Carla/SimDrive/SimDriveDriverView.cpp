@@ -25,6 +25,7 @@
 #include "Misc/Paths.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "StereoRendering.h"
+#include "IXRTrackingSystem.h"
 #include <util/ue-header-guard-end.h>
 
 namespace
@@ -65,6 +66,28 @@ namespace
       TEXT("simdrive.Cabin.ShowOpenings"), 0,
       TEXT("1: also draw the cabin opening polygons in the image (to check their placement)."),
       ECVF_Default);
+
+  TAutoConsoleVariable<FString> CVarPassthrough(
+      TEXT("simdrive.VR.Passthrough"), TEXT("auto"),
+      TEXT("How the real cabin shows behind the mask: auto (Meta passthrough on a Meta runtime, else the ")
+      TEXT("standard OpenXR alpha-blend mode: Varjo XR-4, Steam Frame...), meta, openxr, off."),
+      ECVF_Default);
+
+  /// Calls a static UFUNCTION with one uint8 parameter by reflection (no build dependency on its module).
+  bool CallStaticByte(const TCHAR *ClassPath, const TCHAR *Function, uint8 Value)
+  {
+    UClass *Class = FindObject<UClass>(nullptr, ClassPath);
+    UFunction *Fn = Class != nullptr ? Class->FindFunctionByName(FName(Function)) : nullptr;
+    if (Fn == nullptr || Fn->ParmsSize < 1)
+    {
+      return false;
+    }
+    uint8 *Params = static_cast<uint8 *>(FMemory_Alloca(Fn->ParmsSize));
+    FMemory::Memzero(Params, Fn->ParmsSize);
+    Params[0] = Value;
+    Class->GetDefaultObject()->ProcessEvent(Fn, Params);
+    return true;
+  }
 
   const TCHAR *MaskMaterialPath = TEXT("/Game/SimDrive/M_SimDrive_CabinMask.M_SimDrive_CabinMask");
 
@@ -257,6 +280,31 @@ void USimDriveDriverViewSubsystem::StartPassthrough()
   if (bPassthroughStarted || GEngine == nullptr || !GEngine->IsStereoscopic3D())
   {
     return;
+  }
+  const FString Mode = CVarPassthrough.GetValueOnGameThread().ToLower();
+  if (Mode == TEXT("off"))
+  {
+    bPassthroughStarted = true;
+    return;
+  }
+  const FString Runtime = GEngine->XRSystem.IsValid() ? GEngine->XRSystem->GetVersionString() : FString();
+  const bool bMetaRuntime = Runtime.Contains(TEXT("Meta")) || Runtime.Contains(TEXT("Oculus"));
+  if (Mode == TEXT("openxr") || (Mode == TEXT("auto") && !bMetaRuntime))
+  {
+    // standard OpenXR mixed reality: the runtime composites the camera image wherever the frame's
+    // alpha is 0 (the cabin mask writes it; r.PostProcessing.PropagateAlpha keeps it)
+    constexpr uint8 AlphaBlend = 3;  // XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND
+    if (CallStaticByte(TEXT("/Script/OpenXRHMD.OpenXRBlueprintFunctionLibrary"), TEXT("SetEnvironmentBlendMode"), AlphaBlend))
+    {
+      bPassthroughStarted = true;
+      UE_LOG(LogCarla, Log, TEXT("SimDrive: OpenXR alpha-blend passthrough requested (runtime: %s)"), *Runtime);
+      return;
+    }
+    UE_LOG(LogCarla, Warning, TEXT("SimDrive: OpenXR blend mode not available (runtime: %s)"), *Runtime);
+    if (Mode == TEXT("openxr"))
+    {
+      return;
+    }
   }
   UWorld *World = GetWorld();
   UGameInstance *Game = World != nullptr ? World->GetGameInstance() : nullptr;
