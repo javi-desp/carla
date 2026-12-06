@@ -4,7 +4,9 @@
 // For a copy, see <https://opensource.org/licenses/MIT>.
 
 #include "Carla/SimDrive/SimDriveCalibrator.h"
+#include "Carla/SimDrive/SimDriveAnchor.h"
 #include "Carla/SimDrive/SimDriveCabin.h"
+#include "Carla/SimDrive/SimDriveCalibMenu.h"
 #include "Carla/SimDrive/SimDriveDriverView.h"
 #include "Carla.h"
 
@@ -18,6 +20,8 @@
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
 #include "InputCoreTypes.h"
+#include "Components/WidgetComponent.h"
+#include "Components/WidgetInteractionComponent.h"
 #include "MotionControllerComponent.h"
 #include <util/ue-header-guard-end.h>
 
@@ -70,16 +74,44 @@ ASimDriveCalibrator::ASimDriveCalibrator(const FObjectInitializer &ObjectInitial
   Text->SetWorldSize(1.6f);
   Text->SetTextRenderColor(FColor(255, 230, 80));
   ShowThroughMask(Text);
+  // the menu hangs beside the instructions and turns with them; 640x520 px at 0.05 cm/px = 32x26 cm
+  Menu = CreateDefaultSubobject<UWidgetComponent>(TEXT("Menu"));
+  Menu->SetupAttachment(Text);
+  Menu->SetWidgetSpace(EWidgetSpace::World);
+  Menu->SetDrawSize(FVector2D(640.0, 520.0));
+  Menu->SetRelativeScale3D(FVector(0.05));
+  Menu->SetRelativeLocation(FVector(0.0, 36.0, -4.0));
+  Menu->SetWidgetClass(USimDriveCalibMenu::StaticClass());
+  Menu->SetTwoSided(true);
+  Menu->SetRenderCustomDepth(true);  // visible through the mixed-reality mask (stencil 1)
+  Menu->SetCustomDepthStencilValue(1);
+  Menu->SetCastShadow(false);
+  Menu->SetCollisionEnabled(ECollisionEnabled::QueryOnly);  // the ray traces against it
+  Pointer = CreateDefaultSubobject<UWidgetInteractionComponent>(TEXT("Pointer"));
+  Pointer->SetupAttachment(RightHand);
+  Pointer->InteractionDistance = 300.0f;
+  Pointer->bShowDebug = true;  // the ray, so the driver sees where it points
+  Pointer->DebugColor = FLinearColor(1.0f, 0.86f, 0.3f);
+  Pointer->DebugLineThickness = 0.3f;
   static ConstructorHelpers::FObjectFinder<UStaticMesh> Sphere(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
   SphereMesh = Sphere.Object;
 }
 
-void ASimDriveCalibrator::Begin(ASimDriveDriverView &InView, ASimDriveCabin &InCabin, const FSimDriveCalibration &Start)
+void ASimDriveCalibrator::Begin(ASimDriveDriverView &InView, ASimDriveCabin &InCabin, const FSimDriveCalibration &Start, bool bRealign)
 {
   View = &InView;
   Cabin = &InCabin;
   AttachToActor(&InView, FAttachmentTransformRules::SnapToTargetNotIncludingScale);
   Calib = Start;
+  if (bRealign && Calib.IsStage() && Calib.Marks.Num() == 3)
+  {
+    // only the three marks, touched again: the saved calibration moves onto them
+    Steps.Reset();
+    Steps.Add({EStep::Realign, TEXT("marcas")});
+    GoTo(0);
+    UE_LOG(LogCarla, Log, TEXT("SimDrive calib: re-alignment with the 3 marks started"));
+    return;
+  }
   if (!Calib.IsStage() || Calib.Eye.IsNearlyZero())
   {
     // fresh calibration: the head where it is now is the reference eye (refined in the "eye" step)
@@ -157,7 +189,7 @@ void ASimDriveCalibrator::AddPoint()
   {
     return;
   }
-  if (Step.Kind == EStep::Marks && Points.Num() >= 3)
+  if ((Step.Kind == EStep::Marks || Step.Kind == EStep::Realign) && Points.Num() >= 3)
   {
     Message = TEXT("Ya hay 3 marcas: A para guardarlas");
     return;
@@ -238,11 +270,45 @@ void ASimDriveCalibrator::Finish()
       }
       Calib.Space = TEXT("stage");
       Calib.Calibrated = FDateTime::Now().ToIso8601();
+      // a new calibration is measured in today's tracking space: an old anchor no longer matches it
+      Calib.AnchorUuid.Reset();
+      Calib.AnchorPose = FTransform::Identity;
       const FString Path = FSimDriveCalibration::DefaultPath();
       if (Calib.Save(Path))
       {
         UE_LOG(LogCarla, Log, TEXT("SimDrive calib: saved %s (%d windows)"), *Path, Calib.Windows.Num());
         Message = TEXT("Guardado. Al reiniciar se cargará solo.");
+        SaveAnchor(Path);
+        bFinished = true;
+      }
+      else
+      {
+        Message = TEXT("No se pudo guardar ") + Path;
+      }
+      return;
+    }
+    case EStep::Realign:
+    {
+      if (Points.Num() != 3)
+      {
+        Message = TEXT("Toca las 3 marcas en el mismo orden que al calibrar");
+        return;
+      }
+      double ErrorCm = 0.0;
+      if (!Calib.RealignWithMarks(Points, 3.0, ErrorCm))
+      {
+        Message = ErrorCm < 0.0
+            ? TEXT("Las marcas están en línea: vuelve a tocarlas (B deshacer)")
+            : FString::Printf(TEXT("No encajan (%.1f cm): ¿el orden es el mismo? ¿se ha movido una marca?"), ErrorCm);
+        UE_LOG(LogCarla, Warning, TEXT("SimDrive calib: re-alignment refused, residual %.1f cm"), ErrorCm);
+        return;
+      }
+      Preview();
+      const FString Path = FSimDriveCalibration::DefaultPath();
+      if (Calib.Save(Path))
+      {
+        UE_LOG(LogCarla, Log, TEXT("SimDrive calib: re-aligned with the marks (residual %.1f cm), saved %s"), ErrorCm, *Path);
+        Message = FString::Printf(TEXT("Realineado (error %.1f cm) y guardado"), ErrorCm);
         bFinished = true;
       }
       else
@@ -252,6 +318,102 @@ void ASimDriveCalibrator::Finish()
       return;
     }
   }
+}
+
+void ASimDriveCalibrator::SaveAnchor(const FString &Path)
+{
+  ASimDriveDriverView *V = View.Get();
+  if (V == nullptr || !SimDriveAnchor::IsAvailable())
+  {
+    UE_LOG(LogCarla, Log, TEXT("SimDrive calib: no spatial anchor (no headset or no Meta XR plugin); the marks re-align (F9)"));
+    return;
+  }
+  // in the middle of the cabin, facing forward: the centre of the marks, or 40 cm ahead of the eye
+  FVector Centre = Calib.Eye + Calib.Forward * 40.0;
+  if (Calib.Marks.Num() == 3)
+  {
+    Centre = (Calib.Marks[0] + Calib.Marks[1] + Calib.Marks[2]) / 3.0;
+  }
+  const FTransform PoseTracking(FRotator(0.0, Calib.Forward.Rotation().Yaw, 0.0), Centre);
+  // tracking space -> world: the driver view's root is the tracking origin
+  const FTransform World = PoseTracking * V->GetRootComponent()->GetComponentTransform();
+  SimDriveAnchor::CreateAndSave(*GetWorld(), World,
+      [Path](bool bOk, const FString &Uuid, const FTransform &Pose, const FString &Why)
+      {
+        if (!bOk)
+        {
+          UE_LOG(LogCarla, Warning, TEXT("SimDrive calib: spatial anchor not saved (%s); the marks re-align (F9)"), *Why);
+          return;
+        }
+        // the calibrator may be gone by now: write straight into the saved file
+        FSimDriveCalibration Saved;
+        if (Saved.Load(Path))
+        {
+          Saved.AnchorUuid = Uuid;
+          Saved.AnchorPose = Pose;
+          Saved.Save(Path, false);
+          UE_LOG(LogCarla, Log, TEXT("SimDrive calib: spatial anchor %s saved at %s (tracking space)"), *Uuid, *Pose.GetLocation().ToString());
+        }
+      });
+}
+
+bool ASimDriveCalibrator::PointingAtMenu() const
+{
+  return Pointer != nullptr && RightHand->IsTracked() && Pointer->IsOverInteractableWidget();
+}
+
+void ASimDriveCalibrator::UpdateMenu()
+{
+  USimDriveCalibMenu *Widget = Menu != nullptr ? Cast<USimDriveCalibMenu>(Menu->GetUserWidgetObject()) : nullptr;
+  if (Widget == nullptr)
+  {
+    return;
+  }
+  if (!Widget->OnStep)
+  {
+    TWeakObjectPtr<ASimDriveCalibrator> Self = this;
+    Widget->OnStep = [Self](int32 I) { if (Self.IsValid()) { Self->GoTo(I); Self->Message.Reset(); } };
+    Widget->OnMargin = [Self](double D)
+    {
+      if (Self.IsValid())
+      {
+        Self->Calib.MarginCm = FMath::Clamp(Self->Calib.MarginCm + D, -3.0, 6.0);
+        Self->Preview();
+      }
+    };
+    Widget->OnFinishStep = [Self]() { if (Self.IsValid()) { Self->Finish(); } };
+    Widget->OnLeave = [Self]() { if (Self.IsValid()) { Self->bLeft = true; } };
+  }
+  TArray<USimDriveCalibMenu::FItem> Items;
+  for (const FStep &S : Steps)
+  {
+    USimDriveCalibMenu::FItem Item;
+    switch (S.Kind)
+    {
+      case EStep::Window:
+        Item.Label = TEXT("Luna ") + S.Name;
+        Item.bDone = Calib.Windows.ContainsByPredicate([&](const FSimDriveShape &W) { return W.Name == S.Name; });
+        break;
+      case EStep::Eye:
+        Item.Label = TEXT("Ojo de referencia");
+        Item.bDone = !Calib.Eye.IsNearlyZero() && !bEyeFromHead;
+        break;
+      case EStep::Marks:
+        Item.Label = TEXT("3 marcas");
+        Item.bDone = Calib.Marks.Num() == 3;
+        break;
+      case EStep::Save:
+        Item.Label = TEXT("Guardar");
+        Item.bDone = bFinished;
+        break;
+      case EStep::Realign:
+        Item.Label = TEXT("Realinear con las marcas");
+        break;
+    }
+    Items.Add(Item);
+  }
+  Widget->SetState(Items, Current, FString::Printf(TEXT("Paso %d/%d · puntos %d · margen %.1f cm%s%s"),
+      Current + 1, Steps.Num(), Points.Num(), Calib.MarginCm, Message.IsEmpty() ? TEXT("") : TEXT("\n"), *Message));
 }
 
 void ASimDriveCalibrator::GoTo(int32 Index)
@@ -316,6 +478,9 @@ void ASimDriveCalibrator::UpdateText()
     case EStep::Save:
       Instruction = TEXT("A para guardar la calibración  ·  Y volver");
       break;
+    case EStep::Realign:
+      Instruction = TEXT("REALINEAR: toca las 3 marcas en el mismo orden que al calibrar (gatillo)\nB deshacer  ·  A aplicar y guardar");
+      break;
   }
   const FString Status = FString::Printf(TEXT("Paso %d/%d · puntos %d · margen %.1f cm"),
       Current + 1, Steps.Num(), Points.Num(), Calib.MarginCm);
@@ -375,9 +540,22 @@ void ASimDriveCalibrator::Tick(float DeltaSeconds)
     }
   }
   PlaceText(false);
-  if (Pressed({TEXT("OculusTouch_Right_Trigger_Click"), TEXT("SpaceBar")}))
+  // the trigger clicks the menu while the ray points at it; anywhere else it adds a point
+  const bool bTriggerDown = Pressed({TEXT("OculusTouch_Right_Trigger_Click")});
+  const APlayerController *Player = GetWorld() != nullptr ? GetWorld()->GetFirstPlayerController() : nullptr;
+  if (bTriggerDown && PointingAtMenu())
+  {
+    Pointer->PressPointerKey(EKeys::LeftMouseButton);
+    bMenuPress = true;
+  }
+  else if (bTriggerDown || Pressed({TEXT("SpaceBar")}))
   {
     AddPoint();
+  }
+  if (bMenuPress && Player != nullptr && Player->WasInputKeyJustReleased(FKey(TEXT("OculusTouch_Right_Trigger_Click"))))
+  {
+    Pointer->ReleasePointerKey(EKeys::LeftMouseButton);
+    bMenuPress = false;
   }
   if (Pressed({TEXT("OculusTouch_Right_B_Click"), TEXT("BackSpace")}) && Points.Num() > 0)
   {
@@ -407,4 +585,5 @@ void ASimDriveCalibrator::Tick(float DeltaSeconds)
     Preview();
   }
   UpdateText();
+  UpdateMenu();
 }

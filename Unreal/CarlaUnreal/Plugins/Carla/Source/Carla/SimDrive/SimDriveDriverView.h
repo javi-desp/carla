@@ -62,8 +62,14 @@ private:
   /// Hides the ego car from the driver and adds the mask post-process (shared by file and calibration).
   void SetupMask(AActor &Target, ASimDriveDriverView &NewView, APlayerController &Player);
 
-  /// Calibration mode (simdrive.Calib / F8): starts or ends the in-headset calibrator.
+  /// Calibration mode (simdrive.Calib 1 / F8) and re-alignment with the marks (simdrive.Calib 2 / F9):
+  /// starts or ends the in-headset calibrator.
   void UpdateCalibration();
+
+  /// Once the headset tracks: finds the calibration's Meta spatial anchor and moves the cabin by
+  /// however much the tracking space moved since calibrating (simdrive.Anchor 0 turns it off).
+  void TryAnchorAlignment();
+  void ApplyAnchor(bool bOk, const FTransform &AnchorNow, const FString &Why);
 
   /// Meta's persistent passthrough (real cabin behind the mask), via reflection: no build dependency
   /// on the Meta XR plugin. Does nothing without it or without a headset.
@@ -75,6 +81,9 @@ private:
   TWeakObjectPtr<class ASimDriveCabin> Cabin;
   TWeakObjectPtr<class ASimDriveCalibrator> Calibrator;
   bool bPassthroughStarted = false;
+  bool bStereoRequested = false;
+  bool bAnchorTried = false;
+  int32 TrackedFrames = 0;
   UPROPERTY()
   TObjectPtr<class UMaterialInstanceDynamic> MaskMaterial;
 };

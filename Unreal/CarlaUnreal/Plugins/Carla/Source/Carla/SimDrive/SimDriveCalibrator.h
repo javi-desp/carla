@@ -18,12 +18,19 @@ class UMotionControllerComponent;
 class UTextRenderComponent;
 class UStaticMeshComponent;
 class UStaticMesh;
+class UWidgetComponent;
+class UWidgetInteractionComponent;
+class USimDriveCalibMenu;
 class ASimDriveCabin;
 class ASimDriveDriverView;
 
 /// Calibration mode (simdrive.Calib 1 or F8): the driver touches the corners of each window with the
 /// right controller; each finished window shows the simulation through it at once. Then the reference
-/// eye (sit normally), three fixed marks, and save to Saved/SimDrive/cabina.json.
+/// eye (sit normally), three fixed marks, and save to Saved/SimDrive/cabina.json. Saving also leaves a
+/// Meta spatial anchor in the headset (SimDriveAnchor) that re-aligns the cabin on later starts.
+///
+/// Re-alignment mode (simdrive.Calib 2 or F9): only touch the three fixed marks again, in the same
+/// order; the whole calibration moves onto them and is saved (after a tracking reset, without anchor).
 ///
 /// Controls (Quest controllers / keyboard):
 ///   trigger / Space      add a point at the controller tip (keyboard: 60 cm in front of the view)
@@ -42,12 +49,15 @@ public:
 
   ASimDriveCalibrator(const FObjectInitializer &ObjectInitializer);
 
-  void Begin(ASimDriveDriverView &View, ASimDriveCabin &Cabin, const FSimDriveCalibration &Start);
+  void Begin(ASimDriveDriverView &View, ASimDriveCabin &Cabin, const FSimDriveCalibration &Start, bool bRealign = false);
 
   virtual void Tick(float DeltaSeconds) override;
 
   /// Saved to disk in the last "save" step (the owner reloads the cabin and ends the mode).
   bool IsFinished() const { return bFinished; }
+
+  /// "Salir sin guardar" pressed in the menu.
+  bool WantsToLeave() const { return bLeft; }
 
   const FSimDriveCalibration &GetCalibration() const { return Calib; }
 
@@ -60,9 +70,16 @@ public:
   UPROPERTY(VisibleAnywhere)
   TObjectPtr<UTextRenderComponent> Text;
 
+  /// 3D menu beside the instructions, clicked with the right controller's ray (trigger).
+  UPROPERTY(VisibleAnywhere)
+  TObjectPtr<UWidgetComponent> Menu;
+
+  UPROPERTY(VisibleAnywhere)
+  TObjectPtr<UWidgetInteractionComponent> Pointer;
+
 private:
 
-  enum class EStep : uint8 { Window, Eye, Marks, Save };
+  enum class EStep : uint8 { Window, Eye, Marks, Save, Realign };
 
   struct FStep
   {
@@ -80,6 +97,11 @@ private:
   void PlaceText(bool bForce);
   void UpdateMarkers();
   void Preview();
+  /// Leaves a Meta spatial anchor in the headset and writes its UUID and pose into the saved file.
+  void SaveAnchor(const FString &Path);
+  /// Menu: buttons and status from the current state; true while the ray points at it.
+  void UpdateMenu();
+  bool PointingAtMenu() const;
 
   TWeakObjectPtr<ASimDriveDriverView> View;
   TWeakObjectPtr<ASimDriveCabin> Cabin;
@@ -89,6 +111,9 @@ private:
   FSimDriveCalibration Calib;
   FString Message;
   bool bFinished = false;
+  /// The user left from the menu without saving (the owner ends the mode).
+  bool bLeft = false;
+  bool bMenuPress = false;
   /// Fresh calibration: the reference eye is (re)taken from the real head once VR is on and tracking.
   bool bEyeFromHead = false;
   int32 TrackedFrames = 0;

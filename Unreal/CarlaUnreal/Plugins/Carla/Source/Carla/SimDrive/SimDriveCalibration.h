@@ -51,9 +51,16 @@ struct CARLA_API FSimDriveCalibration
   /// and "forward" (projected on the horizontal) on the vehicle's +X axis.
   FTransform TrackingToVehicle(const FVector &SeatCm) const;
 
-  /// Moves every point (eye, forward, openings, mirrors, marks) by T: re-alignment after the tracking
-  /// origin changed (anchor or marks).
+  /// Moves every point (eye, forward, openings, mirrors, marks and the anchor pose) by T: re-alignment
+  /// after the tracking origin changed (anchor or marks).
   void Transform(const FTransform &T);
+
+  /// Re-alignment with the three fixed marks touched again now (same order as at calibration): fits
+  /// the rigid transform from the saved marks to these and applies it. OutErrorCm is the largest
+  /// distance left between a saved mark and the touched one. False (nothing changed) without three
+  /// saved marks, with degenerate points, or if the error is over MaxErrorCm (wrong order or a mark
+  /// that moved).
+  bool RealignWithMarks(const TArray<FVector> &TouchedNow, double MaxErrorCm, double &OutErrorCm);
 
   /// Default location of the calibration file: <Project>/Saved/SimDrive/cabina.json.
   static FString DefaultPath();

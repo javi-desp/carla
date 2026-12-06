@@ -4,6 +4,7 @@
 // For a copy, see <https://opensource.org/licenses/MIT>.
 
 #include "Carla/SimDrive/SimDriveCalibration.h"
+#include "Carla/SimDrive/SimDriveAnchor.h"
 #include "Carla.h"
 
 #include <util/ue-header-guard-begin.h>
@@ -609,6 +610,35 @@ void FSimDriveCalibration::Transform(const FTransform &T)
   {
     M = T.TransformPosition(M);
   }
+  if (!AnchorUuid.IsEmpty())
+  {
+    AnchorPose = AnchorPose * T;  // the anchor is part of the cabin: it moves with it
+  }
+}
+
+bool FSimDriveCalibration::RealignWithMarks(const TArray<FVector> &TouchedNow, double MaxErrorCm, double &OutErrorCm)
+{
+  OutErrorCm = -1.0;
+  if (Marks.Num() != 3 || TouchedNow.Num() != 3)
+  {
+    return false;
+  }
+  FTransform T;
+  if (!SimDriveCalibrationMath::RigidFromPoints(Marks, TouchedNow, T))
+  {
+    return false;
+  }
+  OutErrorCm = 0.0;
+  for (int32 I = 0; I < 3; ++I)
+  {
+    OutErrorCm = FMath::Max(OutErrorCm, FVector::Dist(T.TransformPosition(Marks[I]), TouchedNow[I]));
+  }
+  if (OutErrorCm > MaxErrorCm)
+  {
+    return false;
+  }
+  Transform(T);
+  return true;
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -701,6 +731,35 @@ namespace
         && (Back.AnchorPose.GetLocation() - Cal.AnchorPose.GetLocation()).Size() < 0.01;
     Check(bSame, TEXT("cabina.json save/load round trip"));
     IFileManager::Get().Delete(*Path);
+    // the whole calibration re-aligned with the marks touched again: windows, eye and anchor follow
+    {
+      FSimDriveCalibration R = Cal;
+      R.Windows = {{TEXT("delantera"), TruthT}};
+      double Err = 0.0;
+      const bool bOk = R.RealignWithMarks(MarksNow, 2.0, Err);
+      double WinErr = 0.0;
+      for (int32 I = 0; I < TruthT.Num(); ++I)
+      {
+        WinErr = FMath::Max(WinErr, FVector::Dist(R.Windows[0].Points[I], Moved.TransformPosition(TruthT[I])));
+      }
+      const double EyeErr = FVector::Dist(R.Eye, Moved.TransformPosition(Cal.Eye));
+      const double AnchorErr = FVector::Dist(R.AnchorPose.GetLocation(), Moved.TransformPosition(Cal.AnchorPose.GetLocation()));
+      Check(bOk && Err < 1.0 && WinErr < 1.0 && EyeErr < 1.0 && AnchorErr < 1.0, FString::Printf(
+          TEXT("realign with marks: residual %.2f cm, window %.2f, eye %.2f, anchor %.2f cm"), Err, WinErr, EyeErr, AnchorErr));
+      // marks touched in the wrong order: refused, nothing moves
+      FSimDriveCalibration W = Cal;
+      const TArray<FVector> Swapped = {MarksNow[1], MarksNow[0], MarksNow[2]};
+      const bool bRefused = !W.RealignWithMarks(Swapped, 2.0, Err) && (W.Eye - Cal.Eye).IsNearlyZero();
+      Check(bRefused, FString::Printf(TEXT("realign refuses marks in the wrong order (residual %.1f cm)"), Err));
+    }
+    // anchor displacement: a point fixed to the anchor follows it
+    {
+      const FTransform Saved(FQuat(FVector::UpVector, 0.4), FVector(30, -10, 100));
+      const FTransform Now = Saved * Moved;  // the tracking origin moved by Moved
+      const FTransform D = SimDriveAnchor::Displacement(Saved, Now);
+      const double E = FVector::Dist(D.TransformPosition(Truth[2]), Moved.TransformPosition(Truth[2]));
+      Check(E < 0.01, FString::Printf(TEXT("anchor displacement maps the cabin: error %.4f cm"), E));
+    }
     UE_LOG(LogCarla, Log, TEXT("SimDrive calib self-test: %s"), Failed == 0 ? TEXT("ALL PASSED") : *FString::Printf(TEXT("%d FAILED"), Failed));
   }
 

@@ -4,6 +4,7 @@
 // For a copy, see <https://opensource.org/licenses/MIT>.
 
 #include "Carla/SimDrive/SimDriveDriverView.h"
+#include "Carla/SimDrive/SimDriveAnchor.h"
 #include "Carla/SimDrive/SimDriveCabin.h"
 #include "Carla/SimDrive/SimDriveCalibrator.h"
 #include "Carla.h"
@@ -55,7 +56,13 @@ namespace
 
   TAutoConsoleVariable<int32> CVarCalib(
       TEXT("simdrive.Calib"), 0,
-      TEXT("1: in-headset calibration of the real cockpit's windows (also F8). Saved to Saved/SimDrive/cabina.json."));
+      TEXT("1: in-headset calibration of the real cockpit's windows (also F8). Saved to Saved/SimDrive/cabina.json. ")
+      TEXT("2: re-align the saved calibration by touching its three fixed marks again (also F9)."));
+
+  TAutoConsoleVariable<int32> CVarAnchor(
+      TEXT("simdrive.Anchor"), 1,
+      TEXT("1: on start, find the calibration's Meta spatial anchor and move the cabin by however much the ")
+      TEXT("headset's tracking space moved since calibrating. 0: use the saved calibration as it is."));
 
   TAutoConsoleVariable<float> CVarCabinDebug(
       TEXT("simdrive.Cabin.Debug"), 0.0f,
@@ -340,10 +347,20 @@ void USimDriveDriverViewSubsystem::UpdateCalibration()
   {
     CVarCalib->Set(CVarCalib.GetValueOnGameThread() == 0 ? 1 : 0, ECVF_SetByConsole);
   }
-  const bool bWanted = CVarCalib.GetValueOnGameThread() != 0;
-  ASimDriveCalibrator *Active = Calibrator.Get();
-  if (Active != nullptr && (Active->IsFinished() || !bWanted))
+  if (Player != nullptr && Player->WasInputKeyJustPressed(EKeys::F9))
   {
+    CVarCalib->Set(CVarCalib.GetValueOnGameThread() == 0 ? 2 : 0, ECVF_SetByConsole);
+  }
+  const bool bWanted = CVarCalib.GetValueOnGameThread() != 0;
+  const bool bRealign = CVarCalib.GetValueOnGameThread() == 2;
+  ASimDriveCalibrator *Active = Calibrator.Get();
+  if (Active != nullptr && (Active->IsFinished() || Active->WantsToLeave() || !bWanted))
+  {
+    if (Active->WantsToLeave() && !Active->IsFinished())
+    {
+      CVarCalib->Set(0, ECVF_SetByCode);
+      UE_LOG(LogCarla, Log, TEXT("SimDrive calib: left from the menu without saving"));
+    }
     if (Active->IsFinished())
     {
       CVarCabin->Set(*FSimDriveCalibration::DefaultPath(), ECVF_SetByCode);  // what is on screen now
@@ -355,6 +372,12 @@ void USimDriveDriverViewSubsystem::UpdateCalibration()
   }
   if (Active != nullptr || !bWanted || !View.IsValid() || !Vehicle.IsValid() || Player == nullptr)
   {
+    return;
+  }
+  if (bRealign && (!Cabin.IsValid() || !Cabin->GetCalibration().IsStage() || Cabin->GetCalibration().Marks.Num() != 3))
+  {
+    UE_LOG(LogCarla, Warning, TEXT("SimDrive: nothing to re-align: no saved cockpit calibration with 3 marks (calibrate first: F8)"));
+    CVarCalib->Set(0, ECVF_SetByCode);
     return;
   }
   // a cabin in tracking space to draw the openings into (a fresh one when there is none, or when
@@ -380,8 +403,73 @@ void USimDriveDriverViewSubsystem::UpdateCalibration()
   Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
   ASimDriveCalibrator *NewCalibrator = World->SpawnActor<ASimDriveCalibrator>(
       ASimDriveCalibrator::StaticClass(), View->GetActorTransform(), Params);
-  NewCalibrator->Begin(*View, *Target, Target->GetCalibration());
+  NewCalibrator->Begin(*View, *Target, Target->GetCalibration(), bRealign);
   Calibrator = NewCalibrator;
+}
+
+void USimDriveDriverViewSubsystem::TryAnchorAlignment()
+{
+  ASimDriveCabin *C = Cabin.Get();
+  if (bAnchorTried || C == nullptr || Calibrator.IsValid() || CVarAnchor.GetValueOnGameThread() == 0
+      || !C->GetCalibration().IsStage() || C->GetCalibration().AnchorUuid.IsEmpty()
+      || GEngine == nullptr || !GEngine->IsStereoscopic3D() || !GEngine->XRSystem.IsValid())
+  {
+    return;
+  }
+  // wait until the headset really tracks (the session may start late: simdrive.VR.StartDelay)
+  FQuat Orientation;
+  FVector Position;
+  if (!GEngine->XRSystem->GetCurrentPose(IXRTrackingSystem::HMDDeviceId, Orientation, Position) || ++TrackedFrames < 60)
+  {
+    return;
+  }
+  bAnchorTried = true;
+  const FString Uuid = C->GetCalibration().AnchorUuid;
+  UE_LOG(LogCarla, Log, TEXT("SimDrive: looking for the cockpit's spatial anchor %s"), *Uuid);
+  TWeakObjectPtr<USimDriveDriverViewSubsystem> Self = this;
+  SimDriveAnchor::Locate(Uuid, [Self](bool bOk, const FString &, const FTransform &Now, const FString &Why)
+  {
+    if (USimDriveDriverViewSubsystem *S = Self.Get())
+    {
+      S->ApplyAnchor(bOk, Now, Why);
+    }
+  });
+}
+
+void USimDriveDriverViewSubsystem::ApplyAnchor(bool bOk, const FTransform &AnchorNow, const FString &Why)
+{
+  ASimDriveCabin *C = Cabin.Get();
+  ASimDriveDriverView *V = View.Get();
+  AActor *Car = Vehicle.Get();
+  if (C == nullptr || V == nullptr || Car == nullptr)
+  {
+    return;
+  }
+  if (!bOk)
+  {
+    UE_LOG(LogCarla, Warning, TEXT("SimDrive: spatial anchor not found (%s): cabin as saved. If the windows do not ")
+        TEXT("match the real glass, re-align with the marks (F9)."), *Why);
+    return;
+  }
+  FSimDriveCalibration NewCalib = C->GetCalibration();
+  const FTransform Delta = SimDriveAnchor::Displacement(NewCalib.AnchorPose, AnchorNow);
+  const double MovedCm = Delta.GetLocation().Size();
+  const double TurnedDeg = FMath::RadiansToDegrees(Delta.GetRotation().GetAngle());
+  if (MovedCm < 0.5 && TurnedDeg < 0.3)
+  {
+    UE_LOG(LogCarla, Log, TEXT("SimDrive: spatial anchor where it was at calibration (%.1f cm, %.2f deg): nothing to move"), MovedCm, TurnedDeg);
+    return;
+  }
+  NewCalib.Transform(Delta);  // also brings AnchorPose to where the anchor is now
+  C->SetCalibration(NewCalib);
+  V->SetActorRelativeTransform(NewCalib.TrackingToVehicle(SeatLocation(*Car)));
+  const FString Path = CVarCabin.GetValueOnGameThread();
+  if (!Path.IsEmpty())
+  {
+    NewCalib.Save(Path, false);
+  }
+  UE_LOG(LogCarla, Log, TEXT("SimDrive: cabin re-aligned with its spatial anchor: tracking space moved %.1f cm and turned %.1f deg since calibrating%s"),
+      MovedCm, TurnedDeg, MovedCm > 500.0 ? TEXT(" (large: check the windows)") : TEXT(""));
 }
 
 void USimDriveDriverViewSubsystem::UpdateCabinDebug()
@@ -426,6 +514,8 @@ void USimDriveDriverViewSubsystem::Release()
   MaskMaterial = nullptr;
   View.Reset();
   Vehicle.Reset();
+  bAnchorTried = false;
+  TrackedFrames = 0;
 }
 
 void USimDriveDriverViewSubsystem::Tick(float DeltaTime)
@@ -455,6 +545,7 @@ void USimDriveDriverViewSubsystem::Tick(float DeltaTime)
       StartPassthrough();  // VR may come on after the view (simdrive.VR.StartDelay)
     }
     UpdateCalibration();
+    TryAnchorAlignment();
     if (ASimDriveCabin *ActiveCabin = Cabin.Get())
     {
       // eye = the driver camera (includes the HMD pose in VR; one frame old at this point)

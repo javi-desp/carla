@@ -131,7 +131,9 @@ public class Carla :
       "Chaos",
       "ChaosVehicles",
       // SimDrive: motion controllers and HMD state for the in-headset cockpit calibration
-      "HeadMountedDisplay"
+      "HeadMountedDisplay",
+      // SimDrive: 3D calibration menu (WidgetComponent + WidgetInteractionComponent)
+      "UMG"
     });
 
     PublicDependencyModuleNames.AddRange(new string[]
@@ -151,6 +153,19 @@ public class Carla :
       // PCG is an engine plugin, EnabledByDefault, no .uproject entry needed.
       "PCG"
     });
+
+    // SimDrive: Meta spatial anchor for the calibrated cockpit, only when the project has the Meta
+    // XR plugin (Plugins/MetaXR); without it the anchor code compiles to "not available"
+    string MetaXRDir = System.IO.Path.Combine(PluginDirectory, "..", "MetaXR", "Source", "OculusXRAnchors");
+    if (System.IO.Directory.Exists(MetaXRDir))
+    {
+      PrivateDependencyModuleNames.AddRange(new string[] { "OculusXRAnchors", "OculusXRAsyncRequest" });
+      PublicDefinitions.Add("WITH_SIMDRIVE_ANCHORS=1");
+    }
+    else
+    {
+      PublicDefinitions.Add("WITH_SIMDRIVE_ANCHORS=0");
+    }
 
     if (EnableCarSim)
     {
