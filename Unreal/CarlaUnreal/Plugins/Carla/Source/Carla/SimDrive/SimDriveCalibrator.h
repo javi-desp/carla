@@ -95,9 +95,18 @@ public:
   /// motion-controller component reports "not tracked"). False without a headset or tracking.
   static bool ControllerPose(UObject *Context, bool bRight, FTransform &OutPose, FString *OutSource = nullptr);
 
-  /// One step per push of a thumbstick past half way (OpenXR sends axes, not the direction keys); the
-  /// stick has to come back near the centre before the next step. Writes -1/0/1 per axis (Y: up = -1).
-  static void StickSteps(const FVector2D &Stick, bool &bCentred, int32 &OutX, int32 &OutY);
+  /// Thumbstick to menu steps (OpenXR sends axes, not the direction keys). Only a clearly horizontal or
+  /// vertical push counts (within ~30 degrees of the axis: a sideways push that drifts down is not
+  /// "down"), one step when it passes 70 %, then again only after coming back near the centre or,
+  /// held, every 0.2 s after 0.5 s. Writes -1/0/1 per axis, at most one of them (Y: up = -1).
+  struct FStick
+  {
+    bool bCentred = true;
+    float Held = 0.0f;
+    int32 X = 0;
+    int32 Y = 0;
+  };
+  static void StickSteps(const FVector2D &Stick, FStick &State, float DeltaSeconds, int32 &OutX, int32 &OutY);
 
   /// Visible ray from the right controller (the pointer's debug line is hidden by the passthrough mask).
   UPROPERTY(VisibleAnywhere)
@@ -125,7 +134,7 @@ private:
   /// Name the calibration is saved under: a new configuration ("Cabina N") or the one being edited.
   FString NewProfileName;
   bool bLeftTracked = false;
-  bool LeftStickCentred = true;
+  FStick MenuStick;
   /// Fine shift of the windows (and marks) since the page opened, in the car's axes (cm).
   FVector ShiftCm = FVector::ZeroVector;
   void ShiftWindows(int32 Axis, double DeltaCm);

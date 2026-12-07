@@ -892,7 +892,8 @@ void ASimDriveCalibrator::MenuInput()
   }
   int32 StepX = 0, StepY = 0;
   StickSteps(FVector2D(Player->GetInputAnalogKeyState(EKeys::OculusTouch_Right_Thumbstick_X),
-                       Player->GetInputAnalogKeyState(EKeys::OculusTouch_Right_Thumbstick_Y)), LeftStickCentred, StepX, StepY);
+                       Player->GetInputAnalogKeyState(EKeys::OculusTouch_Right_Thumbstick_Y)), MenuStick,
+             GetWorld()->GetDeltaSeconds(), StepX, StepY);
   if (Pressed({TEXT("Up"), TEXT("OculusTouch_Right_Thumbstick_Up")})) { StepY = -1; }
   if (Pressed({TEXT("Down"), TEXT("OculusTouch_Right_Thumbstick_Down")})) { StepY = 1; }
   if (Pressed({TEXT("Left"), TEXT("OculusTouch_Right_Thumbstick_Left")})) { StepX = -1; }
@@ -974,18 +975,49 @@ bool ASimDriveCalibrator::ControllerPose(UObject *Context, bool bRight, FTransfo
   return false;
 }
 
-void ASimDriveCalibrator::StickSteps(const FVector2D &Stick, bool &bCentred, int32 &OutX, int32 &OutY)
+void ASimDriveCalibrator::StickSteps(const FVector2D &Stick, FStick &State, float DeltaSeconds, int32 &OutX, int32 &OutY)
 {
   OutX = OutY = 0;
-  if (bCentred)
+  const double Size = Stick.Size();
+  if (Size < 0.35)
   {
-    OutY = Stick.Y > 0.6 ? -1 : (Stick.Y < -0.6 ? 1 : 0);
-    OutX = Stick.X > 0.6 ? 1 : (Stick.X < -0.6 ? -1 : 0);
-    bCentred = OutX == 0 && OutY == 0;
+    State = FStick();  // back near the centre: the next push counts
+    return;
   }
-  else if (Stick.Size() < 0.3)
+  // the direction only when clearly along one axis (the minor component under ~58 % of the major one)
+  const double AX = FMath::Abs(Stick.X), AY = FMath::Abs(Stick.Y);
+  int32 X = 0, Y = 0;
+  if (AX > AY && AY < 0.58 * AX)
   {
-    bCentred = true;
+    X = Stick.X > 0.0 ? 1 : -1;
+  }
+  else if (AY > AX && AX < 0.58 * AY)
+  {
+    Y = Stick.Y > 0.0 ? -1 : 1;  // stick up = previous row
+  }
+  if (State.bCentred)
+  {
+    if (Size > 0.7 && (X != 0 || Y != 0))
+    {
+      OutX = X;
+      OutY = Y;
+      State.bCentred = false;
+      State.Held = 0.0f;
+      State.X = X;
+      State.Y = Y;
+    }
+    return;  // diagonal or not far enough yet: wait
+  }
+  // held in the same direction: repeat after 0.5 s, every 0.2 s
+  if (X == State.X && Y == State.Y && Size > 0.7)
+  {
+    State.Held += DeltaSeconds;
+    if (State.Held > 0.5f)
+    {
+      OutX = X;
+      OutY = Y;
+      State.Held -= 0.2f;
+    }
   }
 }
 
