@@ -356,10 +356,28 @@ void USimDriveDriverViewSubsystem::UpdateCalibration()
   ASimDriveCalibrator *Active = Calibrator.Get();
   if (Active != nullptr && (Active->IsFinished() || Active->WantsToLeave() || !bWanted))
   {
-    if (Active->WantsToLeave() && !Active->IsFinished())
+    if (!Active->IsFinished())
     {
+      // left without saving (menu, F8/F9 again or the console): the preview changed the live cabin
+      // while calibrating, so go back to what is saved (openings only: the mirrors never changed)
       CVarCalib->Set(0, ECVF_SetByCode);
-      UE_LOG(LogCarla, Log, TEXT("SimDrive calib: left from the menu without saving"));
+      const FString SavedPath = CVarCabin.GetValueOnGameThread();
+      FSimDriveCalibration Saved;
+      ASimDriveCabin *Live = Cabin.Get();
+      // only a headset-space calibration fits this cabin (it hangs from the tracking origin)
+      if (Live != nullptr && !SavedPath.IsEmpty() && Saved.Load(SavedPath) && Saved.IsStage())
+      {
+        Live->SetCalibration(Saved);
+        if (View.IsValid() && Vehicle.IsValid())
+        {
+          View->SetActorRelativeTransform(Saved.TrackingToVehicle(SeatLocation(*Vehicle)));
+        }
+        UE_LOG(LogCarla, Log, TEXT("SimDrive calib: left without saving; cabin back to %s"), *SavedPath);
+      }
+      else
+      {
+        UE_LOG(LogCarla, Log, TEXT("SimDrive calib: left without saving (no saved calibration: the preview stays)"));
+      }
     }
     if (Active->IsFinished())
     {
