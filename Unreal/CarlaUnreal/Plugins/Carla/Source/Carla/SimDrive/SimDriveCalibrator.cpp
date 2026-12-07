@@ -44,8 +44,12 @@ namespace
       TEXT("makes an unlit panel dark (1 = as drawn)."));
 
   TAutoConsoleVariable<float> CVarPointBrightness(
-      TEXT("simdrive.Calib.PointBrightness"), 60.0f,
+      TEXT("simdrive.Calib.PointBrightness"), 300.0f,
       TEXT("Brightness of the coloured points, the tip dot and axes and the ray (emissive, also darkened by the exposure)."));
+
+  TAutoConsoleVariable<int32> CVarRay(
+      TEXT("simdrive.Calib.Ray"), 0,
+      TEXT("1: draw the 1.5 m ray from the right controller (by default only the tip dot and its axes)."));
 
   TAutoConsoleVariable<int32> CVarMenuOnController(
       TEXT("simdrive.Calib.MenuOnController"), 1,
@@ -148,18 +152,21 @@ ASimDriveCalibrator::ASimDriveCalibrator(const FObjectInitializer &ObjectInitial
   SphereMesh = Sphere.Object;
   // the ray: an engine cylinder (100 cm tall along Z, 100 cm wide) laid along the controller's aim (X)
   static ConstructorHelpers::FObjectFinder<UStaticMesh> Cylinder(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+  // opaque unlit with a Color parameter (unreal/create_unlit_material.py): a translucent material does
+  // not write the custom stencil, so the passthrough covered the points outside the windows (12/7)
+  static ConstructorHelpers::FObjectFinder<UMaterialInterface> Unlit(TEXT("/Game/SimDrive/M_SimDrive_Unlit.M_SimDrive_Unlit"));
   static ConstructorHelpers::FObjectFinder<UMaterialInterface> Emissive(TEXT("/Engine/EngineMaterials/EmissiveMeshMaterial.EmissiveMeshMaterial"));
   Beam = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Beam"));
   Beam->SetupAttachment(RightAim);
   Beam->SetStaticMesh(Cylinder.Object);
-  EmissiveMaterial = Emissive.Object;
+  EmissiveMaterial = Unlit.Object != nullptr ? Unlit.Object : Emissive.Object;
   // three axes at the controller tip (red forward, green right, blue up), like Meta's anchors sample:
   // where the next point goes and how the controller is turned
   const TCHAR *AxisNames[] = {TEXT("TipAxisX"), TEXT("TipAxisY"), TEXT("TipAxisZ")};
   TipDot = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("TipDot"));
   TipDot->SetupAttachment(RightAim);
   TipDot->SetStaticMesh(Sphere.Object);
-  TipDot->SetRelativeScale3D(FVector(0.012));  // 1.2 cm: exactly where the point goes
+  TipDot->SetRelativeScale3D(FVector(0.015));  // 1.5 cm: exactly where the point goes
   ShowThroughMask(TipDot);
   for (int32 A = 0; A < 3; ++A)
   {
@@ -179,9 +186,9 @@ namespace
   FLinearColor AnchorColour(int32 I)
   {
     static const FLinearColor Palette[] = {
-      FLinearColor(1.0f, 0.25f, 0.25f), FLinearColor(0.3f, 1.0f, 0.35f), FLinearColor(0.3f, 0.55f, 1.0f),
-      FLinearColor(1.0f, 0.9f, 0.2f), FLinearColor(1.0f, 0.35f, 1.0f), FLinearColor(0.2f, 1.0f, 1.0f),
-      FLinearColor(1.0f, 0.6f, 0.2f), FLinearColor(0.75f, 0.75f, 0.75f)};
+      FLinearColor(1.0f, 0.0f, 0.0f), FLinearColor(0.0f, 1.0f, 0.0f), FLinearColor(0.0f, 0.25f, 1.0f),
+      FLinearColor(1.0f, 0.85f, 0.0f), FLinearColor(1.0f, 0.0f, 1.0f), FLinearColor(0.0f, 1.0f, 1.0f),
+      FLinearColor(1.0f, 0.4f, 0.0f), FLinearColor(0.6f, 0.0f, 1.0f)};
     return Palette[I % UE_ARRAY_COUNT(Palette)];
   }
 
@@ -228,14 +235,119 @@ void ASimDriveCalibrator::Begin(ASimDriveDriverView &InView, ASimDriveCabin &InC
     UE_LOG(LogCarla, Log, TEXT("SimDrive calib: re-alignment with the 3 marks started"));
     return;
   }
-  if (!Calib.IsStage() || Calib.Eye.IsNearlyZero())
+  // first the saved configurations: use one, create one or delete one (StartSteps begins a calibration)
+  bProfilesPage = true;
+  RefreshProfiles();
+  if (CVarMenuOnScreen.GetValueOnGameThread() != 0)
   {
-    // fresh calibration: the head where it is now is the reference eye (refined in the "eye" step)
+    if (APlayerController *Player = GetWorld()->GetFirstPlayerController())
+    {
+      if (USimDriveCalibMenu *Flat = CreateWidget<USimDriveCalibMenu>(Player, USimDriveCalibMenu::StaticClass()))
+      {
+        Flat->AddToViewport(10);
+        Flat->SetPositionInViewport(FVector2D(20.0, 60.0));
+        Flat->SetDesiredSizeInViewport(FVector2D(640.0, 520.0));
+        ScreenMenu = Flat;
+      }
+    }
+  }
+  PlaceText(true);
+  UE_LOG(LogCarla, Log, TEXT("SimDrive calib: configurations page (%d saved, in use '%s')"),
+      ProfileNames.Num(), *FSimDriveCalibration::ActiveProfile());
+}
+
+void ASimDriveCalibrator::RefreshProfiles()
+{
+  FSimDriveCalibration::DefaultPath();  // moves an old single calibration into the configurations
+  ProfileNames = FSimDriveCalibration::ListProfiles();
+  ProfileInUse = ProfileNames.Find(FSimDriveCalibration::ActiveProfile());
+}
+
+void ASimDriveCalibrator::SetCabinPath(const FString &Path)
+{
+  if (IConsoleVariable *Var = IConsoleManager::Get().FindConsoleVariable(TEXT("simdrive.Cabin")))
+  {
+    Var->Set(*Path, ECVF_SetByCode);
+  }
+}
+
+void ASimDriveCalibrator::UseProfile(int32 Index)
+{
+  if (!ProfileNames.IsValidIndex(Index))
+  {
+    return;
+  }
+  const FString Path = FSimDriveCalibration::ProfilePath(ProfileNames[Index]);
+  FSimDriveCalibration Loaded;
+  if (!Loaded.Load(Path) || !Loaded.IsStage())
+  {
+    Message = TEXT("No se pudo cargar ") + ProfileNames[Index];
+    return;
+  }
+  // the windows change at once: this calibration is now the cabin and the one loaded at start
+  Calib = Loaded;
+  FSimDriveCalibration::SetActiveProfile(ProfileNames[Index]);
+  SetCabinPath(Path);
+  Preview();
+  RefreshProfiles();
+  PendingDelete = INDEX_NONE;
+  Message = TEXT("En uso: ") + ProfileNames[Index];
+  UE_LOG(LogCarla, Log, TEXT("SimDrive calib: configuration '%s' in use (%d windows)"), *ProfileNames[Index], Calib.Windows.Num());
+}
+
+void ASimDriveCalibrator::DeleteProfile(int32 Index)
+{
+  if (!ProfileNames.IsValidIndex(Index))
+  {
+    return;
+  }
+  const FString Name = ProfileNames[Index];
+  if (PendingDelete != Index)
+  {
+    PendingDelete = Index;  // asks for a second B
+    Message = FString::Printf(TEXT("Pulsa B otra vez para borrar '%s'"), *Name);
+    return;
+  }
+  PendingDelete = INDEX_NONE;
+  const bool bInUse = Index == ProfileInUse;
+  IFileManager::Get().Delete(*FSimDriveCalibration::ProfilePath(Name));
+  if (bInUse)
+  {
+    // it was the one on screen: its windows go too, and nothing is loaded at the next start
+    FSimDriveCalibration::SetActiveProfile(FString());
+    SetCabinPath(FString());
+    FSimDriveCalibration None;
+    None.Space = TEXT("stage");
+    None.Eye = Calib.Eye;
+    None.Forward = Calib.Forward;
+    Calib = None;
+    Preview();
+  }
+  RefreshProfiles();
+  Message = FString::Printf(TEXT("'%s' borrada%s"), *Name, bInUse ? TEXT(" (era la que estaba en uso)") : TEXT(""));
+  UE_LOG(LogCarla, Log, TEXT("SimDrive calib: configuration '%s' deleted%s"), *Name, bInUse ? TEXT(" (in use)") : TEXT(""));
+}
+
+void ASimDriveCalibrator::StartSteps(bool bNew)
+{
+  ASimDriveDriverView *V = View.Get();
+  if (V == nullptr)
+  {
+    return;
+  }
+  bProfilesPage = false;
+  PendingDelete = INDEX_NONE;
+  Message.Reset();
+  if (bNew || !Calib.IsStage() || Calib.Eye.IsNearlyZero())
+  {
+    // new calibration: no windows in the way, and the head where it is now is the reference eye
+    // (refined in the "eye" step); it is saved as a new configuration
+    NewProfileName = FSimDriveCalibration::NextProfileName();
     Calib = FSimDriveCalibration();
     Calib.Space = TEXT("stage");
     bEyeFromHead = true;
     Calib.Eye = HeadPosition();
-    const FVector Look = InView.Camera->GetRelativeRotation().Vector();
+    const FVector Look = V->Camera->GetRelativeRotation().Vector();
     Calib.Forward = FVector(Look.X, Look.Y, 0.0).GetSafeNormal();
     if (Calib.Forward.IsNearlyZero())
     {
@@ -254,20 +366,8 @@ void ASimDriveCalibrator::Begin(ASimDriveDriverView &InView, ASimDriveCabin &InC
   Steps.Add({EStep::Save, TEXT("guardar")});
   Preview();
   GoTo(0);
-  if (CVarMenuOnScreen.GetValueOnGameThread() != 0)
-  {
-    if (APlayerController *Player = GetWorld()->GetFirstPlayerController())
-    {
-      if (USimDriveCalibMenu *Flat = CreateWidget<USimDriveCalibMenu>(Player, USimDriveCalibMenu::StaticClass()))
-      {
-        Flat->AddToViewport(10);
-        Flat->SetPositionInViewport(FVector2D(20.0, 60.0));
-        Flat->SetDesiredSizeInViewport(FVector2D(640.0, 520.0));
-        ScreenMenu = Flat;
-      }
-    }
-  }
-  UE_LOG(LogCarla, Log, TEXT("SimDrive calib: started (%d steps)"), Steps.Num());
+  UE_LOG(LogCarla, Log, TEXT("SimDrive calib: started (%d steps)%s"), Steps.Num(),
+      NewProfileName.IsEmpty() ? TEXT("") : *(TEXT(", new configuration ") + NewProfileName));
 }
 
 bool ASimDriveCalibrator::Pressed(const TArray<FName> &Keys) const
@@ -412,11 +512,17 @@ void ASimDriveCalibrator::Finish()
       // a new calibration is measured in today's tracking space: an old anchor no longer matches it
       Calib.AnchorUuid.Reset();
       Calib.AnchorPose = FTransform::Identity;
-      const FString Path = FSimDriveCalibration::DefaultPath();
+      const FString Path = NewProfileName.IsEmpty() ? FSimDriveCalibration::DefaultPath()
+                                                    : FSimDriveCalibration::ProfilePath(NewProfileName);
       if (Calib.Save(Path))
       {
+        if (!NewProfileName.IsEmpty())
+        {
+          FSimDriveCalibration::SetActiveProfile(NewProfileName);
+        }
         UE_LOG(LogCarla, Log, TEXT("SimDrive calib: saved %s (%d windows)"), *Path, Calib.Windows.Num());
-        Message = TEXT("Guardado. Al reiniciar se cargará solo.");
+        Message = NewProfileName.IsEmpty() ? TEXT("Guardado. Al reiniciar se cargará solo.")
+                                           : TEXT("Guardada como '") + NewProfileName + TEXT("' y en uso");
         SaveAnchor(Path);
         bFinished = true;
       }
@@ -540,6 +646,14 @@ void ASimDriveCalibrator::UpdateMenuWidget(USimDriveCalibMenu &W)
     };
     Widget->OnFinishStep = [Self]() { if (Self.IsValid()) { Self->Finish(); } };
     Widget->OnLeave = [Self]() { if (Self.IsValid()) { Self->bLeft = true; } };
+    Widget->OnProfile = [Self](int32 I) { if (Self.IsValid()) { Self->UseProfile(I); } };
+    Widget->OnNewProfile = [Self]() { if (Self.IsValid()) { Self->StartSteps(true); } };
+  }
+  if (bProfilesPage)
+  {
+    Widget->SetProfiles(ProfileNames, ProfileInUse, Message.IsEmpty()
+        ? FString::Printf(TEXT("%d configuración(es) guardada(s)"), ProfileNames.Num()) : Message);
+    return;
   }
   TArray<USimDriveCalibMenu::FItem> Items;
   for (const FStep &S : Steps)
@@ -653,7 +767,7 @@ void ASimDriveCalibrator::UpdateTipAxes()
   constexpr double Length = 4.0;
   TipDot->SetVisibility(bAimTracked);
   TipDot->SetRelativeLocation(Tip);
-  Tint(TipDot, EmissiveMaterial, FLinearColor(1.0f, 0.05f, 0.05f), CVarPointBrightness.GetValueOnGameThread());
+  Tint(TipDot, EmissiveMaterial, FLinearColor(1.0f, 0.0f, 0.0f), CVarPointBrightness.GetValueOnGameThread());
   for (int32 A = 0; A < TipAxes.Num(); ++A)
   {
     TipAxes[A]->SetVisibility(bAimTracked);
@@ -718,7 +832,7 @@ void ASimDriveCalibrator::UpdateMenuLayer()
 void ASimDriveCalibrator::UpdateBeam()
 {
   const bool bTracked = bAimTracked;
-  Beam->SetVisibility(bTracked);
+  Beam->SetVisibility(bTracked && CVarRay.GetValueOnGameThread() != 0);
   if (!bTracked)
   {
     return;
@@ -802,6 +916,48 @@ void ASimDriveCalibrator::TurnLabels()
   }
 }
 
+void ASimDriveCalibrator::TickProfilesPage()
+{
+  PlaceText(false);
+  const APlayerController *Player = GetWorld() != nullptr ? GetWorld()->GetFirstPlayerController() : nullptr;
+  USimDriveCalibMenu *MenuWidget = Cast<USimDriveCalibMenu>(Menu->GetUserWidgetObject());
+  const float StickY = Player != nullptr ? Player->GetInputAnalogKeyState(EKeys::OculusTouch_Right_Thumbstick_Y) : 0.0f;
+  int32 Move = 0;
+  if (StickCentred && FMath::Abs(StickY) > 0.6f)
+  {
+    Move = StickY > 0.0f ? -1 : 1;
+    StickCentred = false;
+  }
+  else if (FMath::Abs(StickY) < 0.3f)
+  {
+    StickCentred = true;
+  }
+  if (Pressed({TEXT("OculusTouch_Right_Thumbstick_Up"), TEXT("Up")})) { Move = -1; }
+  if (Pressed({TEXT("OculusTouch_Right_Thumbstick_Down"), TEXT("Down")})) { Move = 1; }
+  if (Move != 0 && MenuWidget != nullptr)
+  {
+    MenuWidget->MoveHighlight(Move);
+    if (ScreenMenu != nullptr) { ScreenMenu->SetHighlight(MenuWidget->HighlightedProfile() != INDEX_NONE ? MenuWidget->HighlightedProfile() : 0); }
+    PendingDelete = INDEX_NONE;
+  }
+  if (MenuWidget != nullptr && Pressed({TEXT("OculusTouch_Right_A_Click"), TEXT("Enter"), TEXT("OculusTouch_Right_Trigger_Click")}))
+  {
+    MenuWidget->ActivateHighlight();
+  }
+  if (MenuWidget != nullptr && Pressed({TEXT("OculusTouch_Right_B_Click"), TEXT("Delete"), TEXT("BackSpace")}))
+  {
+    DeleteProfile(MenuWidget->HighlightedProfile());
+  }
+  Text->SetText(FText::FromString(TEXT("SIMDRIVE · CONFIGURACIONES DE CABINA\nElige una (A), crea una nueva o borra la elegida (B dos veces)")));
+  UpdateMenu();
+  UpdateTipAxes();
+  Beam->SetVisibility(false);
+  PlaceMenu();
+  UpdateMenuLayer();
+  const float Brightness = CVarMenuBrightness.GetValueOnGameThread();
+  Menu->SetTintColorAndOpacity(FLinearColor(Brightness, Brightness, Brightness, 1.0f));
+}
+
 void ASimDriveCalibrator::UpdateText()
 {
   const FStep &Step = Steps[Current];
@@ -862,11 +1018,16 @@ void ASimDriveCalibrator::PlaceText(bool bForce)
 void ASimDriveCalibrator::Tick(float DeltaSeconds)
 {
   Super::Tick(DeltaSeconds);
-  if (!View.IsValid() || Steps.Num() == 0 || bFinished)
+  if (!View.IsValid() || (Steps.Num() == 0 && !bProfilesPage) || bFinished)
   {
     return;
   }
   UpdateAim(DeltaSeconds);
+  if (bProfilesPage)
+  {
+    TickProfilesPage();
+    return;
+  }
   if (bEyeFromHead && GEngine != nullptr && GEngine->IsStereoscopic3D() && !HeadPosition().IsNearlyZero())
   {
     // VR just came on: wait a few tracked frames, then the head is the reference eye (until the

@@ -75,9 +75,10 @@ namespace
       ECVF_Default);
 
   TAutoConsoleVariable<FString> CVarLogo(
-      TEXT("simdrive.Logo"), TEXT("SimDrive/logo.jpg"),
-      TEXT("Image shown in the headset until the car appears (path, relative to the project's Content folder ")
-      TEXT("if not absolute). Empty: none."));
+      TEXT("simdrive.Logo"), TEXT("SimDrive/logo_anim"),
+      TEXT("Shown in the headset until the car appears (relative to the project's Content folder if not ")
+      TEXT("absolute): an image, or a folder with anim.txt ('file seconds [loop]' per line, made by ")
+      TEXT("scripts/render_logo_anim.py) played as an animation whose 'loop' frames repeat. Empty: none."));
 
   TAutoConsoleVariable<int32> CVarInvertAlpha(
       TEXT("simdrive.Cabin.InvertAlpha"), 1,
@@ -681,16 +682,48 @@ void USimDriveDriverViewSubsystem::UpdateLogo(bool bWanted)
     }
     return;
   }
-  if (LogoTexture == nullptr)
+  if (LogoFrames.Num() == 0)
   {
     const FString Path = FPaths::IsRelative(Setting) ? FPaths::Combine(FPaths::ProjectContentDir(), Setting) : Setting;
-    LogoTexture = FImageUtils::ImportFileAsTexture2D(Path);
-    if (LogoTexture == nullptr)
+    const FString List = FPaths::Combine(Path, TEXT("anim.txt"));
+    TArray<FString> Lines;
+    if (FPaths::FileExists(List) && FFileHelper::LoadFileToStringArray(Lines, *List))
+    {
+      // animation: one texture per line, its duration, and where the looping part starts
+      for (const FString &Line : Lines)
+      {
+        TArray<FString> Parts;
+        Line.ParseIntoArrayWS(Parts);
+        if (Parts.Num() < 2)
+        {
+          continue;
+        }
+        if (UTexture2D *Frame = FImageUtils::ImportFileAsTexture2D(FPaths::Combine(Path, Parts[0])))
+        {
+          if (Parts.Num() > 2 && Parts[2] == TEXT("loop") && LogoLoopStart == INDEX_NONE)
+          {
+            LogoLoopStart = LogoFrames.Num();
+          }
+          LogoFrames.Add(Frame);
+          LogoDurations.Add(FMath::Max(0.01f, FCString::Atof(*Parts[1])));
+        }
+      }
+    }
+    else if (UTexture2D *Still = FImageUtils::ImportFileAsTexture2D(Path))
+    {
+      LogoFrames.Add(Still);
+      LogoDurations.Add(1.0f);
+    }
+    if (LogoFrames.Num() == 0)
     {
       bLogoFailed = true;
       UE_LOG(LogCarla, Warning, TEXT("SimDrive: logo %s not loaded"), *Path);
       return;
     }
+    LogoLoopStart = LogoLoopStart == INDEX_NONE ? 0 : LogoLoopStart;
+    LogoFrame = 0;
+    LogoClock = 0.0f;
+    UE_LOG(LogCarla, Log, TEXT("SimDrive: logo %s: %d frame(s), loop from %d"), *Path, LogoFrames.Num(), LogoLoopStart);
   }
   if (LogoLayer == nullptr && GetWorld() != nullptr)
   {
@@ -709,8 +742,9 @@ void USimDriveDriverViewSubsystem::UpdateLogo(bool bWanted)
     LogoActor->SetRootComponent(LogoLayer);
     LogoLayer->RegisterComponent();
     // 2 m ahead and 5 m wide: the logo's black fills most of the view, like a loading room
-    LogoLayer->SetTexture(LogoTexture);
-    LogoLayer->SetQuadSize(FVector2D(500.0, 500.0));
+    LogoLayer->SetTexture(LogoFrames[0]);
+    const double Aspect = LogoFrames[0]->GetSizeX() > 0 ? double(LogoFrames[0]->GetSizeY()) / LogoFrames[0]->GetSizeX() : 1.0;
+    LogoLayer->SetQuadSize(FVector2D(500.0, 500.0 * Aspect));
     LogoLayer->SetRelativeLocation(FVector(200.0, 0.0, 0.0));
     LogoLayer->SetPriority(5);
     UE_LOG(LogCarla, Log, TEXT("SimDrive: logo shown until the car appears"));
@@ -718,5 +752,13 @@ void USimDriveDriverViewSubsystem::UpdateLogo(bool bWanted)
   if (LogoLayer != nullptr)
   {
     LogoLayer->SetVisibility(true);
+    // play the animation: intro once, then the 'loop' frames over and over while it is shown
+    LogoClock += GetWorld() != nullptr ? GetWorld()->GetDeltaSeconds() : 0.0f;
+    if (LogoFrames.Num() > 1 && LogoClock >= LogoDurations[LogoFrame])
+    {
+      LogoClock = 0.0f;
+      LogoFrame = LogoFrame + 1 < LogoFrames.Num() ? LogoFrame + 1 : LogoLoopStart;
+      LogoLayer->SetTexture(LogoFrames[LogoFrame]);
+    }
   }
 }

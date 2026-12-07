@@ -69,8 +69,20 @@ struct CARLA_API FSimDriveCalibration
   /// close together, or so symmetric that a wrong order could fit).
   static FString CheckMarks(const TArray<FVector> &Marks);
 
-  /// Default location of the calibration file: <Project>/Saved/SimDrive/cabina.json.
+  /// The calibration in use: Saved/SimDrive/cabinas/<configuration in use>.json. Without one in use,
+  /// the old single file Saved/SimDrive/cabina.json (which the first call moves into cabinas/ as
+  /// "Cabina 1" and puts in use).
   static FString DefaultPath();
+
+  /// Saved configurations (one calibrated cockpit each) in Saved/SimDrive/cabinas/, by name.
+  static FString ProfilesDir();
+  static FString ProfilePath(const FString &Name);
+  static TArray<FString> ListProfiles();
+  /// The one in use (Saved/SimDrive/cabina_activa.txt); empty: none.
+  static FString ActiveProfile();
+  static void SetActiveProfile(const FString &Name);
+  /// "Cabina N" with the first free N.
+  static FString NextProfileName();
 };
 
 namespace SimDriveCalibrationMath

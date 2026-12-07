@@ -90,6 +90,20 @@ public:
 private:
 
   void UpdateBeam();
+
+  /// Configurations page (first page of F8): saved cockpit calibrations, use / new / delete.
+  void RefreshProfiles();
+  void UseProfile(int32 Index);
+  void DeleteProfile(int32 Index);
+  void StartSteps(bool bNew);
+  void TickProfilesPage();
+  static void SetCabinPath(const FString &Path);
+  bool bProfilesPage = false;
+  TArray<FString> ProfileNames;
+  int32 ProfileInUse = INDEX_NONE;
+  int32 PendingDelete = INDEX_NONE;
+  /// Set when the calibration started from "new configuration": saved under this name.
+  FString NewProfileName;
   void UpdateAim(float DeltaSeconds);
   void UpdateTipAxes();
   void PlaceMenu();

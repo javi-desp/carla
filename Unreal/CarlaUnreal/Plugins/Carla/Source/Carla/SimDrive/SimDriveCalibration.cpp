@@ -450,9 +450,96 @@ bool SimDriveCalibrationMath::TipOffset(const TArray<FTransform> &Poses, FVector
 // ---------------------------------------------------------------------------------------------------
 // file
 
+namespace
+{
+  FString LegacyPath()
+  {
+    return FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("SimDrive"), TEXT("cabina.json"));
+  }
+
+  FString ActiveFile()
+  {
+    return FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("SimDrive"), TEXT("cabina_activa.txt"));
+  }
+} // namespace
+
+FString FSimDriveCalibration::ProfilesDir()
+{
+  return FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("SimDrive"), TEXT("cabinas"));
+}
+
+FString FSimDriveCalibration::ProfilePath(const FString &Name)
+{
+  return FPaths::Combine(ProfilesDir(), Name + TEXT(".json"));
+}
+
+TArray<FString> FSimDriveCalibration::ListProfiles()
+{
+  TArray<FString> Files;
+  IFileManager::Get().FindFiles(Files, *FPaths::Combine(ProfilesDir(), TEXT("*.json")), true, false);
+  TArray<FString> Names;
+  for (const FString &File : Files)
+  {
+    if (!FPaths::GetBaseFilename(File).Contains(TEXT(".")))  // older copies were "<name>.<date>.json"
+    {
+      Names.Add(FPaths::GetBaseFilename(File));
+    }
+  }
+  Names.Sort();
+  return Names;
+}
+
+FString FSimDriveCalibration::ActiveProfile()
+{
+  FString Name;
+  if (FFileHelper::LoadFileToString(Name, *ActiveFile()))
+  {
+    Name = Name.TrimStartAndEnd();
+    if (!Name.IsEmpty() && FPaths::FileExists(ProfilePath(Name)))
+    {
+      return Name;
+    }
+  }
+  return FString();
+}
+
+void FSimDriveCalibration::SetActiveProfile(const FString &Name)
+{
+  if (Name.IsEmpty())
+  {
+    IFileManager::Get().Delete(*ActiveFile());
+    return;
+  }
+  FFileHelper::SaveStringToFile(Name, *ActiveFile(), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+}
+
+FString FSimDriveCalibration::NextProfileName()
+{
+  const TArray<FString> Names = ListProfiles();
+  for (int32 N = 1;; ++N)
+  {
+    const FString Name = FString::Printf(TEXT("Cabina %d"), N);
+    if (!Names.Contains(Name))
+    {
+      return Name;
+    }
+  }
+}
+
 FString FSimDriveCalibration::DefaultPath()
 {
-  return FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("SimDrive"), TEXT("cabina.json"));
+  // the single calibration of earlier versions becomes the first configuration
+  if (FPaths::FileExists(LegacyPath()) && ListProfiles().Num() == 0)
+  {
+    IFileManager::Get().MakeDirectory(*ProfilesDir(), true);
+    const FString First = NextProfileName();
+    if (IFileManager::Get().Move(*ProfilePath(First), *LegacyPath()))
+    {
+      SetActiveProfile(First);
+    }
+  }
+  const FString Active = ActiveProfile();
+  return Active.IsEmpty() ? LegacyPath() : ProfilePath(Active);
 }
 
 bool FSimDriveCalibration::Load(const FString &Path, FString *Error)
@@ -528,7 +615,10 @@ bool FSimDriveCalibration::Save(const FString &Path, bool bBackup) const
   if (bBackup && Files.FileExists(*Path))
   {
     const FString Stamp = FDateTime::Now().ToString(TEXT("%Y%m%d-%H%M%S"));
-    Files.Copy(*FPaths::Combine(FPaths::GetPath(Path), FPaths::GetBaseFilename(Path) + TEXT(".") + Stamp + TEXT(".json")), *Path);
+    // copies in a subfolder, so they are not listed as configurations
+    const FString Copies = FPaths::Combine(FPaths::GetPath(Path), TEXT("copias"));
+    Files.MakeDirectory(*Copies, true);
+    Files.Copy(*FPaths::Combine(Copies, FPaths::GetBaseFilename(Path) + TEXT(".") + Stamp + TEXT(".json")), *Path);
   }
   TSharedPtr<FJsonObject> Root = MakeShared<FJsonObject>();
   Root->SetNumberField(TEXT("version"), 1);

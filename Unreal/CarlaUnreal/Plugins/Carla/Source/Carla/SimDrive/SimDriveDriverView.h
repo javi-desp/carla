@@ -104,6 +104,10 @@ private:
   UPROPERTY()
   TObjectPtr<class UStereoLayerComponent> LogoLayer;
   UPROPERTY()
-  TObjectPtr<class UTexture2D> LogoTexture;
+  TArray<TObjectPtr<class UTexture2D>> LogoFrames;
+  TArray<float> LogoDurations;
+  int32 LogoLoopStart = INDEX_NONE;
+  int32 LogoFrame = 0;
+  float LogoClock = 0.0f;
   bool bLogoFailed = false;
 };
