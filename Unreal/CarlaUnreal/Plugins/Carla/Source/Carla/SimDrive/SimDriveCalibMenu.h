@@ -31,6 +31,14 @@ public:
   /// Steps (in order) and which one is active; Status is a line under the buttons.
   void SetState(const TArray<FItem> &Steps, int32 Current, const FString &Status);
 
+  /// Touched points ("Ancla A  x y z"), one coloured line each, in the panel's bottom-right corner.
+  struct FAnchorLine
+  {
+    FString Text;
+    FLinearColor Colour;
+  };
+  void SetAnchors(const TArray<FAnchorLine> &Lines);
+
   TFunction<void(int32 Step)> OnStep;
   TFunction<void(double DeltaCm)> OnMargin;
   TFunction<void()> OnFinishStep;
@@ -43,9 +51,12 @@ protected:
 private:
 
   void Rebuild();
+  void RebuildAnchors();
 
   TArray<FItem> Items;
   int32 Active = 0;
   FString StatusLine;
   TSharedPtr<class SVerticalBox> StepBox;
+  TArray<FAnchorLine> Anchors;
+  TSharedPtr<class SVerticalBox> AnchorBox;
 };

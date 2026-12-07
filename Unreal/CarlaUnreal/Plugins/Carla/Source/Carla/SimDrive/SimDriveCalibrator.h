@@ -79,7 +79,13 @@ public:
   UPROPERTY(VisibleAnywhere)
   TObjectPtr<UWidgetInteractionComponent> Pointer;
 
+  /// Visible ray from the right controller (the pointer's debug line is hidden by the passthrough mask).
+  UPROPERTY(VisibleAnywhere)
+  TObjectPtr<UStaticMeshComponent> Beam;
+
 private:
+
+  void UpdateBeam();
 
   enum class EStep : uint8 { Window, Eye, Marks, Save, Realign };
 
@@ -126,6 +132,16 @@ private:
 
   UPROPERTY()
   TObjectPtr<UStaticMesh> SphereMesh;
+
+  /// "Ancla A" and its coordinates beside each touched point, in the point's colour.
+  UPROPERTY()
+  TArray<TObjectPtr<UTextRenderComponent>> Labels;
+
+  /// Unlit emissive material (Color parameter) for the coloured points and the ray.
+  UPROPERTY()
+  TObjectPtr<class UMaterialInterface> EmissiveMaterial;
+
+  void TurnLabels();
 
   /// simdrive.Calib.MenuOnScreen: the same menu flat on the screen (monitor check).
   UPROPERTY()

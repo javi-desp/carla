@@ -533,7 +533,39 @@ void USimDriveDriverViewSubsystem::Release()
   View.Reset();
   Vehicle.Reset();
   bAnchorTried = false;
+  bRecentered = false;
   TrackedFrames = 0;
+}
+
+void USimDriveDriverViewSubsystem::TryRecenter()
+{
+  ASimDriveDriverView *V = View.Get();
+  AActor *Car = Vehicle.Get();
+  const ASimDriveCabin *C = Cabin.Get();
+  if (V == nullptr || Car == nullptr || Calibrator.IsValid() || (C != nullptr && C->GetCalibration().IsStage())
+      || GEngine == nullptr || !GEngine->IsStereoscopic3D() || !GEngine->XRSystem.IsValid())
+  {
+    return;  // a calibrated cockpit places the head itself (stage space)
+  }
+  const APlayerController *Player = GetWorld() != nullptr ? GetWorld()->GetFirstPlayerController() : nullptr;
+  const bool bAsked = Player != nullptr && Player->WasInputKeyJustPressed(EKeys::F7);
+  FQuat Orientation;
+  FVector Position;
+  if (!GEngine->XRSystem->GetCurrentPose(IXRTrackingSystem::HMDDeviceId, Orientation, Position))
+  {
+    return;
+  }
+  if (!bAsked && (bRecentered || ++TrackedFrames < 60))
+  {
+    return;
+  }
+  bRecentered = true;
+  const FRotator Turn(0.0, -Orientation.Rotator().Yaw, 0.0);
+  const FVector Seat = SeatLocation(*Car);
+  V->SetActorRelativeRotation(Turn);
+  V->SetActorRelativeLocation(Seat - Turn.RotateVector(Position));
+  UE_LOG(LogCarla, Log, TEXT("SimDrive: head %s (tracking space) put on the driver's eyes %s%s"),
+      *Position.ToString(), *Seat.ToString(), bAsked ? TEXT(" (F7)") : TEXT(""));
 }
 
 void USimDriveDriverViewSubsystem::Tick(float DeltaTime)
@@ -564,6 +596,7 @@ void USimDriveDriverViewSubsystem::Tick(float DeltaTime)
     }
     UpdateCalibration();
     TryAnchorAlignment();
+    TryRecenter();
     if (ASimDriveCabin *ActiveCabin = Cabin.Get())
     {
       // eye = the driver camera (includes the HMD pose in VR; one frame old at this point)

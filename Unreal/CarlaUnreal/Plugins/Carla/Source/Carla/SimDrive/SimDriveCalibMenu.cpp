@@ -76,11 +76,21 @@ TSharedRef<SWidget> USimDriveCalibMenu::RebuildWidget()
         ]
       + SVerticalBox::Slot().AutoHeight().Padding(0, 8, 0, 0)
         [
-          SNew(STextBlock).Text_Lambda([this]() { return FText::FromString(StatusLine); })
-            .Font(Font(16)).ColorAndOpacity(FLinearColor(0.85f, 0.85f, 0.85f)).AutoWrapText(true)
+          SNew(SHorizontalBox)
+          + SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Bottom)
+            [
+              SNew(STextBlock).Text_Lambda([this]() { return FText::FromString(StatusLine); })
+                .Font(Font(16)).ColorAndOpacity(FLinearColor(0.85f, 0.85f, 0.85f)).AutoWrapText(true)
+            ]
+          // corner: the coordinates of the anchors touched in this step (cm, tracking space)
+          + SHorizontalBox::Slot().AutoWidth().HAlign(HAlign_Right).VAlign(VAlign_Bottom).Padding(12, 0, 0, 0)
+            [
+              SAssignNew(AnchorBox, SVerticalBox)
+            ]
         ]
     ];
   Rebuild();
+  RebuildAnchors();
   return Root;
 }
 
@@ -97,6 +107,36 @@ void USimDriveCalibMenu::SetState(const TArray<FItem> &Steps, int32 Current, con
   if (bChanged)
   {
     Rebuild();
+  }
+}
+
+void USimDriveCalibMenu::SetAnchors(const TArray<FAnchorLine> &Lines)
+{
+  bool bChanged = Lines.Num() != Anchors.Num();
+  for (int32 I = 0; !bChanged && I < Lines.Num(); ++I)
+  {
+    bChanged = Lines[I].Text != Anchors[I].Text;
+  }
+  Anchors = Lines;
+  if (bChanged)
+  {
+    RebuildAnchors();
+  }
+}
+
+void USimDriveCalibMenu::RebuildAnchors()
+{
+  if (!AnchorBox.IsValid())
+  {
+    return;
+  }
+  AnchorBox->ClearChildren();
+  for (const FAnchorLine &L : Anchors)
+  {
+    AnchorBox->AddSlot().AutoHeight().HAlign(HAlign_Right)
+      [
+        SNew(STextBlock).Text(FText::FromString(L.Text)).Font(Font(14)).ColorAndOpacity(L.Colour)
+      ];
   }
 }
 

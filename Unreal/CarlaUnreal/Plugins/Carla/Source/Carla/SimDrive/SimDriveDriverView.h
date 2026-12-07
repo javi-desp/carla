@@ -71,6 +71,12 @@ private:
   void TryAnchorAlignment();
   void ApplyAnchor(bool bOk, const FTransform &AnchorNow, const FString &Why);
 
+  /// Without a headset calibration of the cockpit: once the headset tracks (and on F7), puts the real
+  /// head on the virtual driver's eyes, facing forward. The runtime's tracking origin is usually the
+  /// floor, so without this the driver floats a standing height above the seat.
+  void TryRecenter();
+  bool bRecentered = false;
+
   /// Meta's persistent passthrough (real cabin behind the mask), via reflection: no build dependency
   /// on the Meta XR plugin. Does nothing without it or without a headset.
   void StartPassthrough();

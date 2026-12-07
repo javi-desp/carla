@@ -20,6 +20,9 @@
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
 #include "InputCoreTypes.h"
+#include "Materials/MaterialInterface.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "UObject/ConstructorHelpers.h"
 #include "Components/WidgetComponent.h"
 #include "Components/WidgetInteractionComponent.h"
 #include "MotionControllerComponent.h"
@@ -87,10 +90,12 @@ ASimDriveCalibrator::ASimDriveCalibrator(const FObjectInitializer &ObjectInitial
   Menu = CreateDefaultSubobject<UWidgetComponent>(TEXT("Menu"));
   Menu->SetupAttachment(Text);
   Menu->SetWidgetSpace(EWidgetSpace::World);
-  Menu->SetDrawSize(FVector2D(640.0, 520.0));
+  Menu->SetDrawSize(FVector2D(640.0, 600.0));  // room for the anchors' coordinates in the corner
   Menu->SetRelativeScale3D(FVector(0.05));
   Menu->SetRelativeLocation(FVector(0.0, 36.0, -4.0));
-  Menu->SetBlendMode(EWidgetBlendMode::Transparent);
+  // opaque: a translucent panel does not write the custom-depth stencil, so the passthrough mask let
+  // the real room show through the text (seen on the Quest over Link, 12/7)
+  Menu->SetBlendMode(EWidgetBlendMode::Opaque);
   Menu->SetWidgetClass(USimDriveCalibMenu::StaticClass());
   Menu->SetTwoSided(false);
   Menu->SetRenderCustomDepth(true);  // visible through the mixed-reality mask (stencil 1)
@@ -100,12 +105,59 @@ ASimDriveCalibrator::ASimDriveCalibrator(const FObjectInitializer &ObjectInitial
   Pointer = CreateDefaultSubobject<UWidgetInteractionComponent>(TEXT("Pointer"));
   Pointer->SetupAttachment(RightHand);
   Pointer->InteractionDistance = 300.0f;
-  Pointer->bShowDebug = true;  // the ray, so the driver sees where it points
-  Pointer->DebugColor = FLinearColor(1.0f, 0.86f, 0.3f);
-  Pointer->DebugLineThickness = 0.3f;
+  Pointer->bShowDebug = false;  // debug lines do not pass the passthrough mask: the Beam mesh draws the ray
   static ConstructorHelpers::FObjectFinder<UStaticMesh> Sphere(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
   SphereMesh = Sphere.Object;
+  // the ray: an engine cylinder (100 cm tall along Z, 100 cm wide) laid along the controller's aim (X)
+  static ConstructorHelpers::FObjectFinder<UStaticMesh> Cylinder(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+  static ConstructorHelpers::FObjectFinder<UMaterialInterface> Emissive(TEXT("/Engine/EngineMaterials/EmissiveMeshMaterial.EmissiveMeshMaterial"));
+  Beam = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Beam"));
+  Beam->SetupAttachment(RightHand);
+  Beam->SetStaticMesh(Cylinder.Object);
+  EmissiveMaterial = Emissive.Object;
+  Beam->SetRelativeRotation(FRotator(-90.0, 0.0, 0.0));
+  ShowThroughMask(Beam);
 }
+
+namespace
+{
+  /// Colour of the I-th touched point (A red, B green, C blue, ...), also its label and corner line.
+  FLinearColor AnchorColour(int32 I)
+  {
+    static const FLinearColor Palette[] = {
+      FLinearColor(1.0f, 0.25f, 0.25f), FLinearColor(0.3f, 1.0f, 0.35f), FLinearColor(0.3f, 0.55f, 1.0f),
+      FLinearColor(1.0f, 0.9f, 0.2f), FLinearColor(1.0f, 0.35f, 1.0f), FLinearColor(0.2f, 1.0f, 1.0f),
+      FLinearColor(1.0f, 0.6f, 0.2f), FLinearColor(0.75f, 0.75f, 0.75f)};
+    return Palette[I % UE_ARRAY_COUNT(Palette)];
+  }
+
+  FString AnchorName(int32 I)
+  {
+    FString Name = FString::Chr(TCHAR('A' + I % 26));
+    return I < 26 ? Name : Name + FString::FromInt(I / 26);
+  }
+
+  FString AnchorCoords(const FVector &P)
+  {
+    return FString::Printf(TEXT("x %.1f  y %.1f  z %.1f cm"), P.X, P.Y, P.Z);
+  }
+
+  /// Emissive tint: the scene's exposure darkens unlit things just like the menu, so the same knob.
+  void Tint(UStaticMeshComponent *Mesh, UMaterialInterface *Base, const FLinearColor &Colour, float Brightness)
+  {
+    if (Base == nullptr)
+    {
+      return;
+    }
+    UMaterialInstanceDynamic *Mid = Cast<UMaterialInstanceDynamic>(Mesh->GetMaterial(0));
+    if (Mid == nullptr || Mid->Parent != Base)
+    {
+      Mid = UMaterialInstanceDynamic::Create(Base, Mesh);
+      Mesh->SetMaterial(0, Mid);
+    }
+    Mid->SetVectorParameterValue(TEXT("Color"), Colour * Brightness);
+  }
+} // namespace
 
 void ASimDriveCalibrator::Begin(ASimDriveDriverView &InView, ASimDriveCabin &InCabin, const FSimDriveCalibration &Start, bool bRealign)
 {
@@ -489,25 +541,90 @@ void ASimDriveCalibrator::Preview()
   }
 }
 
+void ASimDriveCalibrator::UpdateBeam()
+{
+  const bool bTracked = RightHand->IsTracked();
+  Beam->SetVisibility(bTracked);
+  if (!bTracked)
+  {
+    return;
+  }
+  // up to the menu while it points at it (the end marks the click spot), otherwise 1.5 m
+  double Length = 150.0;
+  if (Pointer->IsOverInteractableWidget())
+  {
+    Length = FMath::Max(1.0, (double)Pointer->GetLastHitResult().Distance);
+  }
+  const double Width = Pointer->IsOverInteractableWidget() ? 0.006 : 0.004;  // 0.6 / 0.4 cm
+  Beam->SetRelativeLocation(FVector(Length * 0.5, 0.0, 0.0));
+  Beam->SetRelativeScale3D(FVector(Width, Width, Length / 100.0));
+  Tint(Beam, EmissiveMaterial, FLinearColor(1.0f, 0.86f, 0.3f), CVarMenuBrightness.GetValueOnGameThread());
+}
+
 void ASimDriveCalibrator::UpdateMarkers()
 {
   while (Markers.Num() < Points.Num())
   {
+    const int32 I = Markers.Num();
     UStaticMeshComponent *M = NewObject<UStaticMeshComponent>(this);
     M->SetStaticMesh(SphereMesh);
     M->SetWorldScale3D(FVector(0.025));
     ShowThroughMask(M);
     M->SetupAttachment(RootComponent);
     M->RegisterComponent();
+    Tint(M, EmissiveMaterial, AnchorColour(I), CVarMenuBrightness.GetValueOnGameThread());
     Markers.Add(M);
+    UTextRenderComponent *L = NewObject<UTextRenderComponent>(this);
+    L->SetHorizontalAlignment(EHTA_Left);
+    L->SetVerticalAlignment(EVRTA_TextBottom);
+    L->SetWorldSize(1.2f);
+    L->SetTextRenderColor(AnchorColour(I).ToFColor(true));
+    ShowThroughMask(L);
+    L->SetupAttachment(RootComponent);
+    L->RegisterComponent();
+    Labels.Add(L);
   }
+  TArray<USimDriveCalibMenu::FAnchorLine> Lines;
   for (int32 I = 0; I < Markers.Num(); ++I)
   {
-    Markers[I]->SetVisibility(I < Points.Num());
-    if (I < Points.Num())
+    const bool bUsed = I < Points.Num();
+    Markers[I]->SetVisibility(bUsed);
+    Labels[I]->SetVisibility(bUsed);
+    if (bUsed)
     {
       Markers[I]->SetRelativeLocation(Points[I]);
+      // beside the point (2 cm to the side and up), turned to the head in TurnLabels
+      Labels[I]->SetText(FText::FromString(FString::Printf(TEXT("Ancla %s\n%s"), *AnchorName(I), *AnchorCoords(Points[I]))));
+      Lines.Add({FString::Printf(TEXT("%s  %s"), *AnchorName(I), *AnchorCoords(Points[I])), AnchorColour(I)});
     }
+  }
+  TurnLabels();
+  if (USimDriveCalibMenu *Widget = Cast<USimDriveCalibMenu>(Menu->GetUserWidgetObject()))
+  {
+    Widget->SetAnchors(Lines);
+  }
+  if (ScreenMenu != nullptr)
+  {
+    ScreenMenu->SetAnchors(Lines);
+  }
+}
+
+void ASimDriveCalibrator::TurnLabels()
+{
+  const ASimDriveDriverView *V = View.Get();
+  if (V == nullptr)
+  {
+    return;
+  }
+  const FVector Head = V->Camera->GetRelativeLocation();  // tracking space, like the points
+  for (int32 I = 0; I < Labels.Num() && I < Points.Num(); ++I)
+  {
+    FVector ToHead = Head - Points[I];
+    ToHead.Z = 0.0;
+    const FVector Facing = ToHead.IsNearlyZero() ? FVector::BackwardVector : ToHead.GetSafeNormal();
+    const FVector Side = FVector::CrossProduct(Facing, FVector::UpVector);  // to the right as seen from the head
+    Labels[I]->SetRelativeLocation(Points[I] + Side * 2.0 + FVector(0.0, 0.0, 1.5));
+    Labels[I]->SetRelativeRotation(Facing.Rotation());
   }
 }
 
@@ -637,6 +754,8 @@ void ASimDriveCalibrator::Tick(float DeltaSeconds)
   }
   UpdateText();
   UpdateMenu();
+  UpdateBeam();
+  TurnLabels();
   const float Brightness = CVarMenuBrightness.GetValueOnGameThread();
   Menu->SetTintColorAndOpacity(FLinearColor(Brightness, Brightness, Brightness, 1.0f));
 }
