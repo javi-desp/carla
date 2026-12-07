@@ -62,7 +62,7 @@ private:
   /// Hides the ego car from the driver and adds the mask post-process (shared by file and calibration).
   void SetupMask(AActor &Target, ASimDriveDriverView &NewView, APlayerController &Player);
 
-  /// Calibration mode (simdrive.Calib 1 / F8) and re-alignment with the marks (simdrive.Calib 2 / F9):
+  /// Calibration mode (simdrive.Calib 1 / F8) and re-alignment with the marks (simdrive.Calib 2 / F10):
   /// starts or ends the in-headset calibrator.
   void UpdateCalibration();
 
@@ -86,7 +86,7 @@ private:
   TWeakObjectPtr<ASimDriveDriverView> View;
   TWeakObjectPtr<class ASimDriveCabin> Cabin;
   TWeakObjectPtr<class ASimDriveCalibrator> Calibrator;
-  /// F2: simulation menu in the headset (talks to the instructor panel).
+  /// F6: simulation menu in the headset (talks to the instructor panel).
   TWeakObjectPtr<class ASimDriveSimMenu> SimMenu;
   TWeakObjectPtr<class ASimDriveCalibrator> SimView;
   void UpdateSimMenu();

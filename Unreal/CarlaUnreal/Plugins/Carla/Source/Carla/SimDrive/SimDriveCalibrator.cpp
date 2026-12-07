@@ -321,7 +321,7 @@ void ASimDriveCalibrator::SetCabinPath(const FString &Path)
 {
   if (IConsoleVariable *Var = IConsoleManager::Get().FindConsoleVariable(TEXT("simdrive.Cabin")))
   {
-    Var->Set(*Path, ECVF_SetByCode);
+    Var->Set(*Path, ECVF_SetByConsole);
   }
 }
 
@@ -475,7 +475,7 @@ void ASimDriveCalibrator::AddPoint()
   }
   if ((Step.Kind == EStep::Marks || Step.Kind == EStep::Realign) && Points.Num() >= 3)
   {
-    Message = TEXT("Ya hay 3 marcas: Y para guardarlas");
+    Message = TEXT("Ya hay 3 marcas: X para guardarlas");
     return;
   }
   Points.Add(PointerTip());
@@ -626,7 +626,7 @@ void ASimDriveCalibrator::SaveAnchor(const FString &Path)
   ASimDriveDriverView *V = View.Get();
   if (V == nullptr || !SimDriveAnchor::IsAvailable())
   {
-    UE_LOG(LogCarla, Log, TEXT("SimDrive calib: no spatial anchor (no headset or no Meta XR plugin); the marks re-align (F9)"));
+    UE_LOG(LogCarla, Log, TEXT("SimDrive calib: no spatial anchor (no headset or no Meta XR plugin); the marks re-align (F10)"));
     return;
   }
   // in the middle of the cabin, facing forward: the centre of the marks, or 40 cm ahead of the eye
@@ -643,7 +643,7 @@ void ASimDriveCalibrator::SaveAnchor(const FString &Path)
       {
         if (!bOk)
         {
-          UE_LOG(LogCarla, Warning, TEXT("SimDrive calib: spatial anchor not saved (%s); the marks re-align (F9)"), *Why);
+          UE_LOG(LogCarla, Warning, TEXT("SimDrive calib: spatial anchor not saved (%s); the marks re-align (F10)"), *Why);
           return;
         }
         // the calibrator may be gone by now: write straight into the saved file
@@ -777,8 +777,8 @@ void ASimDriveCalibrator::UpdateMenuWidget(USimDriveCalibMenu &Widget)
   Widget.SetPage(Title, Rows,
       FString::Printf(TEXT("Paso %d/%d · puntos %d%s%s"), Current + 1, Steps.Num(), Points.Num(),
           Message.IsEmpty() ? TEXT("") : TEXT(" · "), *Message),
-      TEXT("Dcha.: joystick ↑↓ elegir, ←→ ajustar · gatillo o A aceptar · B atrás") TEXT("\n")
-      TEXT("Izq.: gatillo punto · X deshacer · Y terminar paso"));
+      TEXT("Mando dcho. (menú): joystick ↑↓ elegir, ←→ ajustar · gatillo o A aceptar · B atrás") TEXT("\n")
+      TEXT("Mando izq. (puntero): gatillo punto · X OK, terminar paso · Y atrás, deshacer"));
 }
 
 void ASimDriveCalibrator::OnMenu(int32 Row, int32 Action)
@@ -1225,21 +1225,21 @@ void ASimDriveCalibrator::UpdateText()
   switch (Step.Kind)
   {
     case EStep::Window:
-      Instruction = FString::Printf(TEXT("Luna %s: toca sus esquinas con la punta del mando izquierdo (gatillo)\nX deshacer  ·  Y terminar"), *Step.Name);
+      Instruction = FString::Printf(TEXT("Luna %s: toca sus esquinas con la punta del mando izquierdo (gatillo)\nX: OK, terminar la luna  ·  Y: atrás (deshacer el último punto)"), *Step.Name);
       break;
     case EStep::Eye:
-      Instruction = TEXT("Siéntate normal y mira al frente\nY (mando izq.) para guardar el ojo de referencia");
+      Instruction = TEXT("Siéntate normal y mira al frente\nX (mando izq.): OK, guardar el ojo de referencia");
       break;
     case EStep::Marks:
       Instruction = TEXT("3 MARCAS DE REFERENCIA: toca 3 puntos fijos de la cabina real (pegatinas o tornillos\n")
           TEXT("del salpicadero y los pilares, bien separados). Sirven para recolocar la calibracion\n")
-          TEXT("con F9 si las gafas pierden el seguimiento.  Gatillo izq.: marca  ·  X deshacer  ·  Y guardar");
+          TEXT("con F10 si las gafas pierden el seguimiento.  Gatillo izq.: marca  ·  X: OK, guardar  ·  Y: atrás (deshacer)");
       break;
     case EStep::Save:
-      Instruction = TEXT("Y (mando izq.) para guardar la calibración  ·  B volver");
+      Instruction = TEXT("X (mando izq.): OK, guardar la calibración  ·  Y o B: atrás");
       break;
     case EStep::Realign:
-      Instruction = TEXT("REALINEAR: toca las 3 marcas en el mismo orden que al calibrar (gatillo izq.)\nX deshacer  ·  Y aplicar y guardar");
+      Instruction = TEXT("REALINEAR: toca las 3 marcas en el mismo orden que al calibrar (gatillo izq.)\nX: OK, aplicar y guardar  ·  Y: atrás (deshacer)");
       break;
   }
   const FString Status = FString::Printf(TEXT("Paso %d/%d · puntos %d · margen %.1f cm"),
@@ -1328,13 +1328,7 @@ void ASimDriveCalibrator::Tick(float DeltaSeconds)
     Pointer->ReleasePointerKey(EKeys::LeftMouseButton);
     bMenuPress = false;
   }
-  if (Pressed({TEXT("OculusTouch_Left_X_Click")}) && Points.Num() > 0)
-  {
-    Points.Pop();  // X (left, the pointer hand): undo the last point
-    Message = TEXT("Punto deshecho");
-    UpdateMarkers();
-  }
-  else if (Pressed({TEXT("OculusTouch_Right_B_Click"), TEXT("BackSpace")}))
+  if (Pressed({TEXT("OculusTouch_Right_B_Click"), TEXT("OculusTouch_Left_Y_Click"), TEXT("BackSpace")}))
   {
     if (Points.Num() > 0)
     {
@@ -1344,7 +1338,7 @@ void ASimDriveCalibrator::Tick(float DeltaSeconds)
     }
     else if (Steps.Num() == 1 && Steps[0].Kind == EStep::Realign)
     {
-      bLeft = true;  // F9 re-alignment: B with no marks touched leaves
+      bLeft = true;  // F10 re-alignment: B with no marks touched leaves
     }
     else
     {
@@ -1364,9 +1358,9 @@ void ASimDriveCalibrator::Tick(float DeltaSeconds)
       return;
     }
   }
-  if (Pressed({TEXT("OculusTouch_Left_Y_Click")}))
+  if (Pressed({TEXT("OculusTouch_Left_X_Click")}))
   {
-    Finish();  // Y (left, the pointer hand): finish this step
+    Finish();  // X (left, the pointer hand): OK, finish this step
   }
   MenuInput();  // right controller: the menu
   UpdateText();

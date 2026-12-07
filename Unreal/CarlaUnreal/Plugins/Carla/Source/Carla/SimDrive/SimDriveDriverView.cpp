@@ -63,7 +63,7 @@ namespace
   TAutoConsoleVariable<int32> CVarCalib(
       TEXT("simdrive.Calib"), 0,
       TEXT("1: in-headset calibration of the real cockpit's windows (also F8). Saved to Saved/SimDrive/cabina.json. ")
-      TEXT("2: re-align the saved calibration by touching its three fixed marks again (also F9)."));
+      TEXT("2: re-align the saved calibration by touching its three fixed marks again (also F10)."));
 
   TAutoConsoleVariable<int32> CVarAnchor(
       TEXT("simdrive.Anchor"), 1,
@@ -223,7 +223,7 @@ void USimDriveDriverViewSubsystem::Attach(AActor &Target)
   if (CVarCabin.GetValueOnGameThread().IsEmpty() && FPaths::FileExists(FSimDriveCalibration::DefaultPath()))
   {
     // persistence: the cockpit calibrated in the headset loads by itself on every start
-    CVarCabin->Set(*FSimDriveCalibration::DefaultPath(), ECVF_SetByCode);
+    CVarCabin->Set(*FSimDriveCalibration::DefaultPath(), ECVF_SetByConsole);
   }
   if (!CVarCabin.GetValueOnGameThread().IsEmpty())
   {
@@ -359,12 +359,12 @@ void USimDriveDriverViewSubsystem::StartPassthrough()
 
 void USimDriveDriverViewSubsystem::UpdateSimMenu()
 {
-  // F2: the simulation menu (respawn, traffic, pedestrians, weather, events), shown by a calibrator
-  // on its simulation page (the same menu as F8); F2 again, B or "Cerrar" closes it
+  // F6: the simulation menu (respawn, traffic, pedestrians, weather, events), shown by a calibrator
+  // on its simulation page (the same menu as F8); F6 again, B or "Cerrar" closes it
   UWorld *World = GetWorld();
   APlayerController *Player = World != nullptr ? World->GetFirstPlayerController() : nullptr;
   ASimDriveCalibrator *Shown = SimView.Get();
-  const bool bToggle = Player != nullptr && Player->WasInputKeyJustPressed(EKeys::F2);
+  const bool bToggle = Player != nullptr && Player->WasInputKeyJustPressed(EKeys::F6);
   if (Shown != nullptr && (bToggle || Shown->WantsToLeave()))
   {
     Shown->Destroy();
@@ -400,7 +400,7 @@ void USimDriveDriverViewSubsystem::UpdateCalibration()
   {
     CVarCalib->Set(CVarCalib.GetValueOnGameThread() == 0 ? 1 : 0, ECVF_SetByConsole);
   }
-  if (Player != nullptr && !SimView.IsValid() && Player->WasInputKeyJustPressed(EKeys::F9))
+  if (Player != nullptr && !SimView.IsValid() && Player->WasInputKeyJustPressed(EKeys::F10))
   {
     CVarCalib->Set(CVarCalib.GetValueOnGameThread() == 0 ? 2 : 0, ECVF_SetByConsole);
   }
@@ -411,9 +411,9 @@ void USimDriveDriverViewSubsystem::UpdateCalibration()
   {
     if (!Active->IsFinished())
     {
-      // left without saving (menu, F8/F9 again or the console): the preview changed the live cabin
+      // left without saving (menu, F8/F10 again or the console): the preview changed the live cabin
       // while calibrating, so go back to what is saved (openings only: the mirrors never changed)
-      CVarCalib->Set(0, ECVF_SetByCode);
+      CVarCalib->Set(0, ECVF_SetByConsole);
       const FString SavedPath = CVarCabin.GetValueOnGameThread();
       FSimDriveCalibration Saved;
       ASimDriveCabin *Live = Cabin.Get();
@@ -434,8 +434,8 @@ void USimDriveDriverViewSubsystem::UpdateCalibration()
     }
     if (Active->IsFinished())
     {
-      CVarCabin->Set(*FSimDriveCalibration::DefaultPath(), ECVF_SetByCode);  // what is on screen now
-      CVarCalib->Set(0, ECVF_SetByCode);
+      CVarCabin->Set(*FSimDriveCalibration::DefaultPath(), ECVF_SetByConsole);  // what is on screen now
+      CVarCalib->Set(0, ECVF_SetByConsole);
     }
     Active->Destroy();
     Calibrator.Reset();
@@ -448,7 +448,7 @@ void USimDriveDriverViewSubsystem::UpdateCalibration()
   if (bRealign && (!Cabin.IsValid() || !Cabin->GetCalibration().IsStage() || Cabin->GetCalibration().Marks.Num() != 3))
   {
     UE_LOG(LogCarla, Warning, TEXT("SimDrive: nothing to re-align: no saved cockpit calibration with 3 marks (calibrate first: F8)"));
-    CVarCalib->Set(0, ECVF_SetByCode);
+    CVarCalib->Set(0, ECVF_SetByConsole);
     return;
   }
   // a cabin in tracking space to draw the openings into (a fresh one when there is none, or when
@@ -519,7 +519,7 @@ void USimDriveDriverViewSubsystem::ApplyAnchor(bool bOk, const FTransform &Ancho
   if (!bOk)
   {
     UE_LOG(LogCarla, Warning, TEXT("SimDrive: spatial anchor not found (%s): cabin as saved. If the windows do not ")
-        TEXT("match the real glass, re-align with the marks (F9)."), *Why);
+        TEXT("match the real glass, re-align with the marks (F10)."), *Why);
     return;
   }
   FSimDriveCalibration NewCalib = C->GetCalibration();

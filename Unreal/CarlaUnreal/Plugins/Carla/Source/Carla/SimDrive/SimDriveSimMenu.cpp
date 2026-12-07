@@ -1,4 +1,4 @@
-// SimDrive (Robix Technologies): simulation menu in the headset (F2).
+// SimDrive (Robix Technologies): simulation menu in the headset (F6).
 //
 // This work is licensed under the terms of the MIT license.
 // For a copy, see <https://opensource.org/licenses/MIT>.
@@ -29,7 +29,7 @@ namespace
 {
   TAutoConsoleVariable<FString> CVarPanelUrl(
       TEXT("simdrive.Panel.Url"), TEXT("http://127.0.0.1:8080"),
-      TEXT("Instructor panel (control_panel.py) the simulation menu (F2) talks to."));
+      TEXT("Instructor panel (control_panel.py) the simulation menu (F6) talks to."));
 
   // what /api/weather and /api/event accept, and how the menu shows them
   const TCHAR *Presets[][2] = {{TEXT("despejado"), TEXT("Despejado")}, {TEXT("nublado"), TEXT("Nublado")},

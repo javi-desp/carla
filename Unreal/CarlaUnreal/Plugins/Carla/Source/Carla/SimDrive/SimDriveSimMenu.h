@@ -1,4 +1,4 @@
-// SimDrive (Robix Technologies): simulation menu in the headset (F2): respawn the car, traffic,
+// SimDrive (Robix Technologies): simulation menu in the headset (F6): respawn the car, traffic,
 // pedestrians, weather, events, pause. It drives the instructor panel (control_panel.py) over HTTP.
 //
 // This work is licensed under the terms of the MIT license.
@@ -15,7 +15,7 @@
 
 #include "SimDriveSimMenu.generated.h"
 
-/// The rows and actions of the F2 menu; it is shown and driven by an ASimDriveCalibrator on its
+/// The rows and actions of the F6 menu; it is shown and driven by an ASimDriveCalibrator on its
 /// simulation page, the same menu as the calibration (left controller, same colours). Each row is a
 /// request to the instructor panel's API (simdrive.Panel.Url, by default http://127.0.0.1:8080), so it
 /// does what the panel does: the panel must be running (py -3.12 scripts\control_panel.py).

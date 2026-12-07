@@ -29,7 +29,7 @@ class ASimDriveDriverView;
 /// eye (sit normally), three fixed marks, and save to Saved/SimDrive/cabina.json. Saving also leaves a
 /// Meta spatial anchor in the headset (SimDriveAnchor) that re-aligns the cabin on later starts.
 ///
-/// Re-alignment mode (simdrive.Calib 2 or F9): only touch the three fixed marks again, in the same
+/// Re-alignment mode (simdrive.Calib 2 or F10): only touch the three fixed marks again, in the same
 /// order; the whole calibration moves onto them and is saved (after a tracking reset, without anchor).
 ///
 /// Controls (Quest controllers / keyboard):
@@ -51,7 +51,7 @@ public:
 
   void Begin(ASimDriveDriverView &View, ASimDriveCabin &Cabin, const FSimDriveCalibration &Start, bool bRealign = false);
 
-  /// F2: the same menu on its simulation page, with the rows and actions of a simulation menu
+  /// F6: the same menu on its simulation page, with the rows and actions of a simulation menu
   /// (no calibration, no cabin needed). B or "Cerrar" leaves (WantsToLeave).
   void BeginSim(ASimDriveDriverView &View, class ASimDriveSimMenu &Sim);
 
