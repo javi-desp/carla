@@ -7,6 +7,7 @@
 #include "Carla/SimDrive/SimDriveAnchor.h"
 #include "Carla/SimDrive/SimDriveCabin.h"
 #include "Carla/SimDrive/SimDriveCalibrator.h"
+#include "Carla/SimDrive/SimDriveSimMenu.h"
 #include "Carla.h"
 #include "Carla/Actor/CarlaActor.h"
 #include "Carla/Game/CarlaEpisode.h"
@@ -356,6 +357,31 @@ void USimDriveDriverViewSubsystem::StartPassthrough()
   UE_LOG(LogCarla, Log, TEXT("SimDrive: Meta XR persistent passthrough started (underlay)"));
 }
 
+void USimDriveDriverViewSubsystem::UpdateSimMenu()
+{
+  // F2: the simulation menu (respawn, traffic, pedestrians, weather, events); F2 again or "Cerrar" closes it
+  UWorld *World = GetWorld();
+  APlayerController *Player = World != nullptr ? World->GetFirstPlayerController() : nullptr;
+  ASimDriveSimMenu *Open = SimMenu.Get();
+  const bool bToggle = Player != nullptr && Player->WasInputKeyJustPressed(EKeys::F2);
+  if (Open != nullptr && (bToggle || Open->WantsToClose()))
+  {
+    Open->Destroy();
+    SimMenu.Reset();
+    return;
+  }
+  if (Open == nullptr && bToggle && View.IsValid())
+  {
+    FActorSpawnParameters Params;
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    if (ASimDriveSimMenu *NewMenu = World->SpawnActor<ASimDriveSimMenu>(ASimDriveSimMenu::StaticClass(), FTransform::Identity, Params))
+    {
+      NewMenu->Begin(*View);
+      SimMenu = NewMenu;
+    }
+  }
+}
+
 void USimDriveDriverViewSubsystem::UpdateCalibration()
 {
   UWorld *World = GetWorld();
@@ -542,6 +568,11 @@ void USimDriveDriverViewSubsystem::Release()
     OldCalibrator->Destroy();
   }
   Calibrator.Reset();
+  if (ASimDriveSimMenu *OldMenu = SimMenu.Get())
+  {
+    OldMenu->Destroy();
+  }
+  SimMenu.Reset();
   if (ASimDriveCabin *OldCabin = Cabin.Get())
   {
     OldCabin->Destroy();
@@ -650,6 +681,7 @@ void USimDriveDriverViewSubsystem::Tick(float DeltaTime)
       StartPassthrough();  // VR may come on after the view (simdrive.VR.StartDelay)
     }
     UpdateCalibration();
+    UpdateSimMenu();
     TryAnchorAlignment();
     TryRecenter();
     if (ASimDriveCabin *ActiveCabin = Cabin.Get())

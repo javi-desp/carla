@@ -86,6 +86,9 @@ private:
   TWeakObjectPtr<ASimDriveDriverView> View;
   TWeakObjectPtr<class ASimDriveCabin> Cabin;
   TWeakObjectPtr<class ASimDriveCalibrator> Calibrator;
+  /// F2: simulation menu in the headset (talks to the instructor panel).
+  TWeakObjectPtr<class ASimDriveSimMenu> SimMenu;
+  void UpdateSimMenu();
   bool bPassthroughStarted = false;
   bool bStereoRequested = false;
   bool bAnchorTried = false;

@@ -79,9 +79,21 @@ public:
   UPROPERTY(VisibleAnywhere)
   TObjectPtr<UWidgetInteractionComponent> Pointer;
 
-  /// Right controller's aim pose (tracking space), driven by UpdateAim.
+  /// Right controller's aim pose (tracking space), driven by UpdateAim: the tip that places points.
   UPROPERTY(VisibleAnywhere)
   TObjectPtr<USceneComponent> RightAim;
+
+  /// Left controller's aim pose: the menu goes with it (driven with the left joystick and trigger).
+  UPROPERTY(VisibleAnywhere)
+  TObjectPtr<USceneComponent> LeftAim;
+
+  /// A controller's aim pose (then grip) in tracking space, straight from the XR system (over Link the
+  /// motion-controller component reports "not tracked"). False without a headset or tracking.
+  static bool ControllerPose(UObject *Context, bool bRight, FTransform &OutPose, FString *OutSource = nullptr);
+
+  /// One step per push of a thumbstick past half way (OpenXR sends axes, not the direction keys); the
+  /// stick has to come back near the centre before the next step. Writes -1/0/1 per axis (Y: up = -1).
+  static void StickSteps(const FVector2D &Stick, bool &bCentred, int32 &OutX, int32 &OutY);
 
   /// Visible ray from the right controller (the pointer's debug line is hidden by the passthrough mask).
   UPROPERTY(VisibleAnywhere)
@@ -102,8 +114,17 @@ private:
   TArray<FString> ProfileNames;
   int32 ProfileInUse = INDEX_NONE;
   int32 PendingDelete = INDEX_NONE;
-  /// Set when the calibration started from "new configuration": saved under this name.
+  /// Name the calibration is saved under: a new configuration ("Cabina N") or the one being edited.
   FString NewProfileName;
+  bool bLeftTracked = false;
+  bool LeftStickCentred = true;
+  /// Fine shift of the windows (and marks) since the page opened, in the car's axes (cm).
+  FVector ShiftCm = FVector::ZeroVector;
+  void ShiftWindows(int32 Axis, double DeltaCm);
+  void OnMenu(int32 Row, int32 Action);
+  void OnMenuSide(int32 Row, int32 Delta);
+  /// Menu input shared by both pages (left joystick / trigger / X, keyboard arrows / Enter).
+  void MenuInput();
   void UpdateAim(float DeltaSeconds);
   void UpdateTipAxes();
   void PlaceMenu();

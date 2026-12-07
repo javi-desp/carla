@@ -109,6 +109,8 @@ ASimDriveCalibrator::ASimDriveCalibrator(const FObjectInitializer &ObjectInitial
   // to 60 cm in front of the head whatever the hand did (12/7)
   RightAim = CreateDefaultSubobject<USceneComponent>(TEXT("RightAim"));
   RightAim->SetupAttachment(RootComponent);
+  LeftAim = CreateDefaultSubobject<USceneComponent>(TEXT("LeftAim"));
+  LeftAim->SetupAttachment(RootComponent);
   Text = CreateDefaultSubobject<UTextRenderComponent>(TEXT("Instructions"));
   Text->SetupAttachment(RootComponent);
   Text->SetHorizontalAlignment(EHTA_Center);
@@ -235,8 +237,9 @@ void ASimDriveCalibrator::Begin(ASimDriveDriverView &InView, ASimDriveCabin &InC
     UE_LOG(LogCarla, Log, TEXT("SimDrive calib: re-alignment with the 3 marks started"));
     return;
   }
-  // first the saved configurations: use one, create one or delete one (StartSteps begins a calibration)
+  // first the saved configurations: use one, edit one, delete one or create one (StartSteps)
   bProfilesPage = true;
+  NewProfileName.Reset();
   RefreshProfiles();
   if (CVarMenuOnScreen.GetValueOnGameThread() != 0)
   {
@@ -337,6 +340,7 @@ void ASimDriveCalibrator::StartSteps(bool bNew)
   }
   bProfilesPage = false;
   PendingDelete = INDEX_NONE;
+  ShiftCm = FVector::ZeroVector;
   Message.Reset();
   if (bNew || !Calib.IsStage() || Calib.Eye.IsNearlyZero())
   {
@@ -629,72 +633,230 @@ void ASimDriveCalibrator::UpdateMenu()
   }
 }
 
-void ASimDriveCalibrator::UpdateMenuWidget(USimDriveCalibMenu &W)
+void ASimDriveCalibrator::UpdateMenuWidget(USimDriveCalibMenu &Widget)
 {
-  USimDriveCalibMenu *Widget = &W;
-  if (!Widget->OnStep)
+  if (!Widget.OnActivate)
   {
     TWeakObjectPtr<ASimDriveCalibrator> Self = this;
-    Widget->OnStep = [Self](int32 I) { if (Self.IsValid()) { Self->GoTo(I); Self->Message.Reset(); } };
-    Widget->OnMargin = [Self](double D)
-    {
-      if (Self.IsValid())
-      {
-        Self->Calib.MarginCm = FMath::Clamp(Self->Calib.MarginCm + D, -3.0, 6.0);
-        Self->Preview();
-      }
-    };
-    Widget->OnFinishStep = [Self]() { if (Self.IsValid()) { Self->Finish(); } };
-    Widget->OnLeave = [Self]() { if (Self.IsValid()) { Self->bLeft = true; } };
-    Widget->OnProfile = [Self](int32 I) { if (Self.IsValid()) { Self->UseProfile(I); } };
-    Widget->OnNewProfile = [Self]() { if (Self.IsValid()) { Self->StartSteps(true); } };
+    Widget.OnActivate = [Self](int32 Row, int32 Action) { if (Self.IsValid()) { Self->OnMenu(Row, Action); } };
   }
+  TArray<USimDriveCalibMenu::FRow> Rows;
   if (bProfilesPage)
   {
-    Widget->SetProfiles(ProfileNames, ProfileInUse, Message.IsEmpty()
-        ? FString::Printf(TEXT("%d configuración(es) guardada(s)"), ProfileNames.Num()) : Message);
+    // saved configurations (use / edit / delete), new, leave
+    for (int32 I = 0; I < ProfileNames.Num(); ++I)
+    {
+      USimDriveCalibMenu::FRow Row;
+      Row.Label = (I == ProfileInUse ? TEXT("● ") : TEXT("")) + ProfileNames[I];
+      Row.bCurrent = I == ProfileInUse;
+      Row.Actions = {TEXT("Usar"), TEXT("Editar"), PendingDelete == I ? TEXT("¿Borrar?") : TEXT("Borrar")};
+      Rows.Add(Row);
+    }
+    USimDriveCalibMenu::FRow New;
+    New.Label = TEXT("+ Nueva configuración");
+    New.Colour = FLinearColor(1.0f, 0.86f, 0.3f);
+    Rows.Add(New);
+    USimDriveCalibMenu::FRow Leave;
+    Leave.Label = TEXT("Salir");
+    Leave.Colour = FLinearColor(1.0f, 0.5f, 0.45f);
+    Rows.Add(Leave);
+    Widget.SetPage(TEXT("SIMDRIVE · Configuraciones de cabina"), Rows,
+        Message.IsEmpty() ? FString::Printf(TEXT("%d guardada(s)"), ProfileNames.Num()) : Message,
+        TEXT("Joystick izq. ↑↓ elegir · ←→ Usar / Editar / Borrar") TEXT("\n") TEXT("Gatillo izq. o X: aceptar"));
     return;
   }
-  TArray<USimDriveCalibMenu::FItem> Items;
-  for (const FStep &S : Steps)
+  for (int32 I = 0; I < Steps.Num(); ++I)
   {
-    USimDriveCalibMenu::FItem Item;
+    const FStep &S = Steps[I];
+    bool bDone = false;
+    FString Label;
     switch (S.Kind)
     {
       case EStep::Window:
-        Item.Label = TEXT("Luna ") + S.Name;
-        Item.bDone = Calib.Windows.ContainsByPredicate([&](const FSimDriveShape &W) { return W.Name == S.Name; });
+        Label = TEXT("Luna ") + S.Name;
+        bDone = Calib.Windows.ContainsByPredicate([&](const FSimDriveShape &W) { return W.Name == S.Name; });
         break;
       case EStep::Eye:
-        Item.Label = TEXT("Ojo de referencia");
-        Item.bDone = !Calib.Eye.IsNearlyZero() && !bEyeFromHead;
+        Label = TEXT("Ojo de referencia");
+        bDone = !Calib.Eye.IsNearlyZero() && !bEyeFromHead;
         break;
       case EStep::Marks:
-        Item.Label = TEXT("3 marcas de referencia");
-        Item.bDone = Calib.Marks.Num() == 3;
+        Label = TEXT("3 marcas de referencia");
+        bDone = Calib.Marks.Num() == 3;
         break;
       case EStep::Save:
-        Item.Label = TEXT("Guardar");
-        Item.bDone = bFinished;
+        Label = TEXT("Guardar");
+        bDone = bFinished;
         break;
       case EStep::Realign:
-        Item.Label = TEXT("Realinear con las marcas");
+        Label = TEXT("Realinear con las marcas");
         break;
     }
-    Items.Add(Item);
+    USimDriveCalibMenu::FRow Row;
+    Row.Label = (I == Current ? TEXT("▶ ") : (bDone ? TEXT("✔ ") : TEXT("○ "))) + Label;
+    Row.Colour = I == Current ? FLinearColor(1.0f, 0.86f, 0.3f) : (bDone ? FLinearColor(0.45f, 0.9f, 0.5f) : FLinearColor::White);
+    Rows.Add(Row);
   }
-  Widget->SetState(Items, Current, FString::Printf(TEXT("Paso %d/%d · puntos %d · margen %.1f cm%s%s"),
-      Current + 1, Steps.Num(), Points.Num(), Calib.MarginCm, Message.IsEmpty() ? TEXT("") : TEXT("\n"), *Message));
+  // fine shift of the windows along the car's axes (joystick left/right), finish, leave
+  const TCHAR *Axes[] = {TEXT("Ajuste X (delante)"), TEXT("Ajuste Y (derecha)"), TEXT("Ajuste Z (arriba)")};
+  for (int32 A = 0; A < 3; ++A)
+  {
+    USimDriveCalibMenu::FRow Row;
+    Row.Label = Axes[A];
+    Row.Value = FString::Printf(TEXT("%+.1f cm"), ShiftCm[A]);
+    Rows.Add(Row);
+  }
+  USimDriveCalibMenu::FRow Finish;
+  Finish.Label = TEXT("Terminar paso");
+  Finish.Colour = FLinearColor(1.0f, 0.86f, 0.3f);
+  Rows.Add(Finish);
+  USimDriveCalibMenu::FRow Leave;
+  Leave.Label = TEXT("Salir sin guardar");
+  Leave.Colour = FLinearColor(1.0f, 0.5f, 0.45f);
+  Rows.Add(Leave);
+  const FString Title = NewProfileName.IsEmpty() ? TEXT("SIMDRIVE · Calibración")
+                                                 : TEXT("SIMDRIVE · Calibración: ") + NewProfileName;
+  Widget.SetPage(Title, Rows,
+      FString::Printf(TEXT("Paso %d/%d · puntos %d%s%s"), Current + 1, Steps.Num(), Points.Num(),
+          Message.IsEmpty() ? TEXT("") : TEXT(" · "), *Message),
+      TEXT("Izq.: joystick ↑↓ elegir, ←→ ajustar · gatillo aceptar") TEXT("\n")
+      TEXT("Dcha.: gatillo punto · B deshacer · A terminar paso"));
+}
+
+void ASimDriveCalibrator::OnMenu(int32 Row, int32 Action)
+{
+  if (bProfilesPage)
+  {
+    const int32 N = ProfileNames.Num();
+    if (Row < N)
+    {
+      if (Action == 0)
+      {
+        UseProfile(Row);
+      }
+      else if (Action == 1)
+      {
+        // edit: that configuration on screen, then its calibration steps; saved over it
+        UseProfile(Row);
+        if (ProfileNames.IsValidIndex(Row))
+        {
+          NewProfileName = ProfileNames[Row];
+          StartSteps(false);
+        }
+      }
+      else
+      {
+        DeleteProfile(Row);
+      }
+    }
+    else if (Row == N)
+    {
+      StartSteps(true);
+    }
+    else
+    {
+      bLeft = true;
+    }
+    return;
+  }
+  const int32 N = Steps.Num();
+  if (Row < N)
+  {
+    GoTo(Row);
+    Message.Reset();
+  }
+  else if (Row == N + 3)
+  {
+    Finish();
+  }
+  else if (Row == N + 4)
+  {
+    bLeft = true;
+  }
+}
+
+void ASimDriveCalibrator::OnMenuSide(int32 Row, int32 Delta)
+{
+  const int32 N = Steps.Num();
+  if (!bProfilesPage && Row >= N && Row < N + 3)
+  {
+    ShiftWindows(Row - N, 0.5 * Delta);
+  }
+}
+
+void ASimDriveCalibrator::ShiftWindows(int32 Axis, double DeltaCm)
+{
+  // along the car: forward is the calibration's forward, right is up x forward
+  const FVector Forward = Calib.Forward.IsNearlyZero() ? FVector::ForwardVector : Calib.Forward.GetSafeNormal();
+  const FVector Right = FVector::CrossProduct(FVector::UpVector, Forward).GetSafeNormal();
+  const FVector Dir = Axis == 0 ? Forward : (Axis == 1 ? Right : FVector::UpVector);
+  const FVector Delta = Dir * DeltaCm;
+  // the windows (and the marks, part of the same cabin) move; the reference eye and the car stay
+  for (FSimDriveShape &W : Calib.Windows)
+  {
+    for (FVector &P : W.Points)
+    {
+      P += Delta;
+    }
+  }
+  for (FVector &M : Calib.Marks)
+  {
+    M += Delta;
+  }
+  ShiftCm[Axis] += DeltaCm;
+  Preview();
+}
+
+void ASimDriveCalibrator::MenuInput()
+{
+  const APlayerController *Player = GetWorld() != nullptr ? GetWorld()->GetFirstPlayerController() : nullptr;
+  USimDriveCalibMenu *MenuWidget = Cast<USimDriveCalibMenu>(Menu->GetUserWidgetObject());
+  if (Player == nullptr || MenuWidget == nullptr)
+  {
+    return;
+  }
+  int32 StepX = 0, StepY = 0;
+  StickSteps(FVector2D(Player->GetInputAnalogKeyState(EKeys::OculusTouch_Left_Thumbstick_X),
+                       Player->GetInputAnalogKeyState(EKeys::OculusTouch_Left_Thumbstick_Y)), LeftStickCentred, StepX, StepY);
+  if (Pressed({TEXT("Up"), TEXT("OculusTouch_Left_Thumbstick_Up")})) { StepY = -1; }
+  if (Pressed({TEXT("Down"), TEXT("OculusTouch_Left_Thumbstick_Down")})) { StepY = 1; }
+  if (Pressed({TEXT("Left"), TEXT("OculusTouch_Left_Thumbstick_Left")})) { StepX = -1; }
+  if (Pressed({TEXT("Right"), TEXT("OculusTouch_Left_Thumbstick_Right")})) { StepX = 1; }
+  for (USimDriveCalibMenu *W : {MenuWidget, ScreenMenu.Get()})
+  {
+    if (W == nullptr)
+    {
+      continue;
+    }
+    if (StepY != 0)
+    {
+      W->Move(StepY);
+    }
+    if (StepX != 0 && W->Side(StepX))
+    {
+      StepX = W == MenuWidget ? StepX : 0;
+    }
+  }
+  if (StepY != 0 && PendingDelete != INDEX_NONE)
+  {
+    PendingDelete = INDEX_NONE;
+    Message.Reset();
+  }
+  // left/right on a row without actions changes its value (the window shift)
+  if (StepX != 0 && !(MenuWidget->GetHighlight() < ProfileNames.Num() && bProfilesPage))
+  {
+    OnMenuSide(MenuWidget->GetHighlight(), StepX);
+  }
+  if (Pressed({TEXT("OculusTouch_Left_Trigger_Click"), TEXT("OculusTouch_Left_X_Click"), TEXT("Enter")}))
+  {
+    MenuWidget->ActivateHighlight();
+  }
 }
 
 void ASimDriveCalibrator::GoTo(int32 Index)
 {
   Current = FMath::Clamp(Index, 0, Steps.Num() - 1);
   Points.Reset();
-  if (USimDriveCalibMenu *W = Menu != nullptr ? Cast<USimDriveCalibMenu>(Menu->GetUserWidgetObject()) : nullptr)
-  {
-    W->HighlightFinish();
-  }
   UpdateMarkers();
 }
 
@@ -713,8 +875,53 @@ void ASimDriveCalibrator::Preview()
   }
 }
 
+bool ASimDriveCalibrator::ControllerPose(UObject *Context, bool bRight, FTransform &OutPose, FString *OutSource)
+{
+  if (GEngine == nullptr || !GEngine->XRSystem.IsValid() || !GEngine->IsStereoscopic3D())
+  {
+    return false;
+  }
+  for (const EXRControllerPoseType Type : {EXRControllerPoseType::Aim, EXRControllerPoseType::Grip})
+  {
+    FXRMotionControllerState State;
+    GEngine->XRSystem->GetMotionControllerState(Context, EXRSpaceType::XRTrackingSpace,
+        bRight ? EControllerHand::Right : EControllerHand::Left, Type, State);
+    if (State.bValid && State.TrackingStatus != ETrackingStatus::NotTracked)
+    {
+      OutPose = FTransform(State.ControllerRotation, State.ControllerLocation);
+      if (OutSource != nullptr)
+      {
+        *OutSource = Type == EXRControllerPoseType::Aim ? TEXT("aim") : TEXT("grip");
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+void ASimDriveCalibrator::StickSteps(const FVector2D &Stick, bool &bCentred, int32 &OutX, int32 &OutY)
+{
+  OutX = OutY = 0;
+  if (bCentred)
+  {
+    OutY = Stick.Y > 0.6 ? -1 : (Stick.Y < -0.6 ? 1 : 0);
+    OutX = Stick.X > 0.6 ? 1 : (Stick.X < -0.6 ? -1 : 0);
+    bCentred = OutX == 0 && OutY == 0;
+  }
+  else if (Stick.Size() < 0.3)
+  {
+    bCentred = true;
+  }
+}
+
 void ASimDriveCalibrator::UpdateAim(float DeltaSeconds)
 {
+  FTransform LeftPose;
+  bLeftTracked = ControllerPose(this, false, LeftPose);
+  if (bLeftTracked)
+  {
+    LeftAim->SetRelativeTransform(LeftPose);
+  }
   // the aim pose straight from the XR system, in tracking space (cm): the calibrator hangs from the
   // tracking origin, so it is RightAim's relative transform. Falls back to the grip pose, then to
   // the motion-controller component.
@@ -780,10 +987,11 @@ void ASimDriveCalibrator::UpdateTipAxes()
 
 void ASimDriveCalibrator::PlaceMenu()
 {
-  // like Meta's anchors sample, the menu goes with the right controller: 14 cm above it, turned to
-  // the eyes. Without a tracked controller it stays beside the floating instructions.
+  // like Meta's anchors sample, the menu goes with a controller: the left one, so it is not in the way
+  // of the right hand placing points; 14 cm above it, turned to the eyes. Without a tracked left
+  // controller it stays beside the floating instructions.
   const ASimDriveDriverView *V = View.Get();
-  if (!bAimTracked || V == nullptr || CVarMenuOnController.GetValueOnGameThread() == 0)
+  if (!bLeftTracked || V == nullptr || CVarMenuOnController.GetValueOnGameThread() == 0)
   {
     if (Menu->GetAttachParent() != Text)
     {
@@ -799,7 +1007,7 @@ void ASimDriveCalibrator::PlaceMenu()
     Menu->AttachToComponent(RootComponent, FAttachmentTransformRules::KeepRelativeTransform);
     Menu->SetRelativeScale3D(FVector(0.03));  // 640 px -> 19 cm wide
   }
-  const FVector Hand = RightAim->GetRelativeLocation();
+  const FVector Hand = LeftAim->GetRelativeLocation();
   const FVector Where = Hand + FVector(0.0, 0.0, 14.0);
   const FVector ToHead = V->Camera->GetRelativeLocation() - Where;
   Menu->SetRelativeLocation(Where);
@@ -919,36 +1127,9 @@ void ASimDriveCalibrator::TurnLabels()
 void ASimDriveCalibrator::TickProfilesPage()
 {
   PlaceText(false);
-  const APlayerController *Player = GetWorld() != nullptr ? GetWorld()->GetFirstPlayerController() : nullptr;
-  USimDriveCalibMenu *MenuWidget = Cast<USimDriveCalibMenu>(Menu->GetUserWidgetObject());
-  const float StickY = Player != nullptr ? Player->GetInputAnalogKeyState(EKeys::OculusTouch_Right_Thumbstick_Y) : 0.0f;
-  int32 Move = 0;
-  if (StickCentred && FMath::Abs(StickY) > 0.6f)
-  {
-    Move = StickY > 0.0f ? -1 : 1;
-    StickCentred = false;
-  }
-  else if (FMath::Abs(StickY) < 0.3f)
-  {
-    StickCentred = true;
-  }
-  if (Pressed({TEXT("OculusTouch_Right_Thumbstick_Up"), TEXT("Up")})) { Move = -1; }
-  if (Pressed({TEXT("OculusTouch_Right_Thumbstick_Down"), TEXT("Down")})) { Move = 1; }
-  if (Move != 0 && MenuWidget != nullptr)
-  {
-    MenuWidget->MoveHighlight(Move);
-    if (ScreenMenu != nullptr) { ScreenMenu->SetHighlight(MenuWidget->HighlightedProfile() != INDEX_NONE ? MenuWidget->HighlightedProfile() : 0); }
-    PendingDelete = INDEX_NONE;
-  }
-  if (MenuWidget != nullptr && Pressed({TEXT("OculusTouch_Right_A_Click"), TEXT("Enter"), TEXT("OculusTouch_Right_Trigger_Click")}))
-  {
-    MenuWidget->ActivateHighlight();
-  }
-  if (MenuWidget != nullptr && Pressed({TEXT("OculusTouch_Right_B_Click"), TEXT("Delete"), TEXT("BackSpace")}))
-  {
-    DeleteProfile(MenuWidget->HighlightedProfile());
-  }
-  Text->SetText(FText::FromString(TEXT("SIMDRIVE · CONFIGURACIONES DE CABINA\nElige una (A), crea una nueva o borra la elegida (B dos veces)")));
+  MenuInput();
+  Text->SetText(FText::FromString(TEXT("SIMDRIVE · CONFIGURACIONES DE CABINA\n")
+      TEXT("Usa, edita o borra una configuración, o crea una nueva (menú del mando izquierdo)")));
   UpdateMenu();
   UpdateTipAxes();
   Beam->SetVisibility(false);
@@ -1069,57 +1250,11 @@ void ASimDriveCalibrator::Tick(float DeltaSeconds)
     Message = TEXT("Punto deshecho");
     UpdateMarkers();
   }
-  USimDriveCalibMenu *MenuWidget = Cast<USimDriveCalibMenu>(Menu->GetUserWidgetObject());
-  if (Pressed({TEXT("OculusTouch_Right_A_Click"), TEXT("Enter")}))
+  if (Pressed({TEXT("OculusTouch_Right_A_Click")}))
   {
-    // A runs the highlighted menu entry ("Terminar paso" unless the joystick moved)
-    if (MenuWidget != nullptr) { MenuWidget->ActivateHighlight(); } else { Finish(); }
+    Finish();  // A (right): finish this step
   }
-  // OpenXR sends the thumbstick as axes, not as the up/down/left/right keys: one step each time the
-  // stick goes past half way (it has to come back near the centre before the next step)
-  const FVector2D Stick = Player != nullptr
-      ? FVector2D(Player->GetInputAnalogKeyState(EKeys::OculusTouch_Right_Thumbstick_X),
-                  Player->GetInputAnalogKeyState(EKeys::OculusTouch_Right_Thumbstick_Y))
-      : FVector2D::ZeroVector;
-  int32 StickY = 0, StickX = 0;
-  if (StickCentred)
-  {
-    StickY = Stick.Y > 0.6 ? -1 : (Stick.Y < -0.6 ? 1 : 0);  // up = previous entry
-    StickX = Stick.X > 0.6 ? 1 : (Stick.X < -0.6 ? -1 : 0);
-    if (StickY != 0 || StickX != 0)
-    {
-      StickCentred = false;
-    }
-  }
-  else if (Stick.Size() < 0.3)
-  {
-    StickCentred = true;
-  }
-  const int32 Move = (Pressed({TEXT("OculusTouch_Right_Thumbstick_Up"), TEXT("Up")}) || StickY < 0) ? -1
-      : (Pressed({TEXT("OculusTouch_Right_Thumbstick_Down"), TEXT("Down")}) || StickY > 0) ? 1 : 0;
-  if (Move != 0 && MenuWidget != nullptr)
-  {
-    MenuWidget->MoveHighlight(Move);
-    if (ScreenMenu != nullptr) { ScreenMenu->MoveHighlight(Move); }
-  }
-  if (Pressed({TEXT("OculusTouch_Left_X_Click"), TEXT("PageDown")}))
-  {
-    GoTo(Current + 1);
-    Message.Reset();
-  }
-  if (Pressed({TEXT("OculusTouch_Left_Y_Click"), TEXT("PageUp")}))
-  {
-    GoTo(Current - 1);
-    Message.Reset();
-  }
-  // margin: joystick right / left (up / down now moves through the menu)
-  const double Step = (StickX > 0 || Pressed({TEXT("OculusTouch_Right_Thumbstick_Right"), TEXT("Add"), TEXT("Equals")})) ? 0.5
-      : (StickX < 0 || Pressed({TEXT("OculusTouch_Right_Thumbstick_Left"), TEXT("Subtract"), TEXT("Hyphen")})) ? -0.5 : 0.0;
-  if (Step != 0.0)
-  {
-    Calib.MarginCm = FMath::Clamp(Calib.MarginCm + Step, -3.0, 6.0);
-    Preview();
-  }
+  MenuInput();  // left controller: the menu
   UpdateText();
   UpdateMenu();
   UpdateBeam();

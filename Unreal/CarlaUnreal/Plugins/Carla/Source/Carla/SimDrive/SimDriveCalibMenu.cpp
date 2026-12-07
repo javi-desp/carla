@@ -1,4 +1,5 @@
-// SimDrive (Robix Technologies): 3D menu of the in-headset cockpit calibration.
+// SimDrive (Robix Technologies): the headset menus (cockpit configurations and calibration, F8;
+// simulation, F2).
 //
 // This work is licensed under the terms of the MIT license.
 // For a copy, see <https://opensource.org/licenses/MIT>.
@@ -7,7 +8,7 @@
 
 #include <util/ue-header-guard-begin.h>
 #include "Styling/CoreStyle.h"
-#include "Widgets/Images/SImage.h"
+#include "Styling/SlateTypes.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
@@ -17,96 +18,52 @@
 
 namespace
 {
-  const FLinearColor Panel(0.03f, 0.05f, 0.09f, 0.9f);
+  const FLinearColor Panel(0.03f, 0.05f, 0.09f, 1.0f);
   const FLinearColor Accent(1.0f, 0.86f, 0.3f);
-  const FLinearColor Done(0.45f, 0.9f, 0.5f);
+  const FLinearColor RowIdle(0.13f, 0.15f, 0.19f, 1.0f);
+  /// Joystick's row / action: light blue with black text. Painted with a flat white brush tinted by
+  /// this colour: the default button texture is grey and darkened the tint (seen in the Quest, 12/7).
+  const FLinearColor RowHighlight(0.35f, 0.8f, 1.0f, 1.0f);
+  /// The configuration in use: dark blue.
+  const FLinearColor RowCurrent(0.02f, 0.12f, 0.55f, 1.0f);
+  const FLinearColor ActionIdle(0.24f, 0.27f, 0.33f, 1.0f);
 
   FSlateFontInfo Font(int32 Size)
   {
     return FCoreStyle::GetDefaultFontStyle("Regular", Size);
   }
 
-  const FLinearColor ButtonIdle(0.12f, 0.14f, 0.18f, 1.0f);
-  /// The joystick's entry: light blue with black text (asked for in the Quest, 12/7: the earlier
-  /// highlights were too close to the idle grey once the menu is brightened against the exposure).
-  const FLinearColor ButtonHighlight(0.35f, 0.78f, 1.0f, 1.0f);
-  /// The configuration in use: dark blue.
-  const FLinearColor ButtonCurrent(0.02f, 0.12f, 0.55f, 1.0f);
-
-  /// IsHighlighted: the entry the joystick is on. IsCurrent: painted dark blue when not highlighted.
-  TSharedRef<SWidget> MenuButton(const FText &Label, const FLinearColor &Colour, TFunction<void()> Click,
-      TFunction<bool()> IsHighlighted, TFunction<bool()> IsCurrent = nullptr)
+  const FSlateBrush *White()
   {
-    return SNew(SBox).Padding(FMargin(3.0f)).HeightOverride(48.0f)
-      [
-        SNew(SButton)
-          .ButtonColorAndOpacity_Lambda([IsHighlighted, IsCurrent]()
-          {
-            if (IsHighlighted && IsHighlighted())
-            {
-              return FSlateColor(ButtonHighlight);
-            }
-            return FSlateColor(IsCurrent && IsCurrent() ? ButtonCurrent : ButtonIdle);
-          })
-          .HAlign(HAlign_Center).VAlign(VAlign_Center)
-          .OnClicked_Lambda([Click]() { if (Click) { Click(); } return FReply::Handled(); })
-          [
-            SNew(STextBlock).Text(Label).Font(Font(20))
-              .ColorAndOpacity_Lambda([IsHighlighted, Colour]()
-              {
-                return FSlateColor(IsHighlighted && IsHighlighted() ? FLinearColor::Black : Colour);
-              })
-          ]
-      ];
+    return FCoreStyle::Get().GetBrush("WhiteBrush");
+  }
+
+  /// A clickable area with no look of its own (the row's border paints it).
+  const FButtonStyle &Plain()
+  {
+    static const FButtonStyle Style = FButtonStyle()
+        .SetNormal(FSlateNoResource()).SetHovered(FSlateNoResource()).SetPressed(FSlateNoResource())
+        .SetDisabled(FSlateNoResource()).SetNormalPadding(FMargin(0.0f)).SetPressedPadding(FMargin(0.0f));
+    return Style;
   }
 } // namespace
 
 TSharedRef<SWidget> USimDriveCalibMenu::RebuildWidget()
 {
-  auto OnCalibrationPage = [this]() { return bProfiles ? EVisibility::Collapsed : EVisibility::Visible; };
   TSharedRef<SWidget> Root = SNew(SBorder)
-    .BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
+    .BorderImage(White())
     .BorderBackgroundColor(Panel)
-    .Padding(FMargin(16.0f))
+    .Padding(FMargin(14.0f))
     [
       SNew(SVerticalBox)
       + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 8)
         [
-          SNew(STextBlock).Font(Font(24)).ColorAndOpacity(Accent)
-            .Text_Lambda([this]()
-            {
-              return FText::FromString(bProfiles ? TEXT("SIMDRIVE · Configuraciones de cabina")
-                                                 : TEXT("SIMDRIVE · Calibración de la cabina"));
-            })
+          SNew(STextBlock).Font(Font(23)).ColorAndOpacity(Accent)
+            .Text_Lambda([this]() { return FText::FromString(Title); })
         ]
       + SVerticalBox::Slot().AutoHeight()
         [
-          SAssignNew(StepBox, SVerticalBox)
-        ]
-      + SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)
-        [
-          SNew(SBox).Visibility_Lambda(OnCalibrationPage)
-          [
-            SNew(SHorizontalBox)
-            + SHorizontalBox::Slot().FillWidth(1.0f)
-              [ MenuButton(FText::FromString(TEXT("Margen −")), FLinearColor::White, [this]() { Activate(Items.Num() + 0); },
-                  [this]() { return !bProfiles && Highlight == Items.Num() + 0; }) ]
-            + SHorizontalBox::Slot().FillWidth(1.0f)
-              [ MenuButton(FText::FromString(TEXT("Margen +")), FLinearColor::White, [this]() { Activate(Items.Num() + 1); },
-                  [this]() { return !bProfiles && Highlight == Items.Num() + 1; }) ]
-          ]
-        ]
-      + SVerticalBox::Slot().AutoHeight()
-        [
-          SNew(SBox).Visibility_Lambda(OnCalibrationPage)
-          [ MenuButton(FText::FromString(TEXT("Terminar paso")), Accent, [this]() { Activate(Items.Num() + 2); },
-              [this]() { return !bProfiles && Highlight == Items.Num() + 2; }) ]
-        ]
-      + SVerticalBox::Slot().AutoHeight()
-        [
-          SNew(SBox).Visibility_Lambda(OnCalibrationPage)
-          [ MenuButton(FText::FromString(TEXT("Salir sin guardar")), FLinearColor(1.0f, 0.5f, 0.45f), [this]() { Activate(Items.Num() + 3); },
-              [this]() { return !bProfiles && Highlight == Items.Num() + 3; }) ]
+          SAssignNew(RowBox, SVerticalBox)
         ]
       + SVerticalBox::Slot().AutoHeight().Padding(0, 8, 0, 0)
         [
@@ -125,18 +82,13 @@ TSharedRef<SWidget> USimDriveCalibMenu::RebuildWidget()
       // footer like Meta's anchors sample: how to drive the menu
       + SVerticalBox::Slot().AutoHeight().Padding(0, 8, 0, 0)
         [
-          SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
-            .BorderBackgroundColor(FLinearColor(0.2f, 0.22f, 0.26f, 1.0f)).Padding(FMargin(8.0f, 6.0f))
+          SNew(SBorder).BorderImage(White())
+            .BorderBackgroundColor(FLinearColor(0.2f, 0.22f, 0.26f, 1.0f)).Padding(FMargin(8.0f, 5.0f))
             .HAlign(HAlign_Center)
             [
-              SNew(STextBlock).Justification(ETextJustify::Center).Font(Font(15))
-                .ColorAndOpacity(FLinearColor(0.9f, 0.9f, 0.9f))
-                .Text_Lambda([this]()
-                {
-                  return FText::FromString(bProfiles
-                      ? TEXT("Joystick ↑↓: elegir · A: usar / crear\nB dos veces: borrar la configuración elegida")
-                      : TEXT("Joystick ↑↓: elegir · A: aceptar\nGatillo: punto en la punta · B: deshacer"));
-                })
+              SNew(STextBlock).Justification(ETextJustify::Center).Font(Font(14))
+                .ColorAndOpacity(FLinearColor(0.92f, 0.92f, 0.92f))
+                .Text_Lambda([this]() { return FText::FromString(Footer); })
             ]
         ]
     ];
@@ -145,79 +97,63 @@ TSharedRef<SWidget> USimDriveCalibMenu::RebuildWidget()
   return Root;
 }
 
-void USimDriveCalibMenu::SetState(const TArray<FItem> &Steps, int32 Current, const FString &Status)
+void USimDriveCalibMenu::SetPage(const FString &InTitle, const TArray<FRow> &InRows, const FString &Status, const FString &InFooter)
 {
   StatusLine = Status;
-  bool bChanged = bProfiles || Steps.Num() != Items.Num() || Current != Active;
-  for (int32 I = 0; !bChanged && I < Steps.Num(); ++I)
+  Footer = InFooter;
+  const bool bChanged = InTitle != Title || InRows.Num() != Rows.Num() || !(InRows == Rows);
+  if (InTitle != Title)
   {
-    bChanged = Steps[I].Label != Items[I].Label || Steps[I].bDone != Items[I].bDone;
+    Highlight = 0;
+    Action = 0;
   }
-  if (bProfiles)
+  Title = InTitle;
+  Rows = InRows;
+  Highlight = Rows.Num() > 0 ? FMath::Clamp(Highlight, 0, Rows.Num() - 1) : 0;
+  if (Rows.IsValidIndex(Highlight))
   {
-    Highlight = Steps.Num() + 2;  // entering the calibration: on "finish step"
+    Action = Rows[Highlight].Actions.Num() > 0 ? FMath::Clamp(Action, 0, Rows[Highlight].Actions.Num() - 1) : 0;
   }
-  bProfiles = false;
-  Items = Steps;
-  Active = Current;
   if (bChanged)
   {
     Rebuild();
   }
 }
 
-void USimDriveCalibMenu::SetProfiles(const TArray<FString> &Names, int32 InUse, const FString &Status)
+void USimDriveCalibMenu::SetHighlight(int32 Row, int32 InAction)
 {
-  StatusLine = Status;
-  const bool bChanged = !bProfiles || Names != Profiles || InUse != ProfileInUse;
-  if (!bProfiles)
+  Highlight = Rows.Num() > 0 ? FMath::Clamp(Row, 0, Rows.Num() - 1) : 0;
+  Action = InAction;
+}
+
+void USimDriveCalibMenu::Move(int32 Delta)
+{
+  const int32 N = Rows.Num();
+  if (N == 0)
   {
-    Highlight = InUse != INDEX_NONE ? InUse : Names.Num();  // on the one in use, or on "new"
-  }
-  bProfiles = true;
-  Profiles = Names;
-  ProfileInUse = InUse;
-  Highlight = FMath::Clamp(Highlight, 0, NumEntries() - 1);
-  if (bChanged)
-  {
-    Rebuild();
-  }
-}
-
-int32 USimDriveCalibMenu::NumEntries() const
-{
-  return bProfiles ? Profiles.Num() + 2  // configurations, new, leave
-                   : Items.Num() + 4;    // steps, margin -, margin +, finish step, leave
-}
-
-void USimDriveCalibMenu::MoveHighlight(int32 Delta)
-{
-  const int32 N = NumEntries();
-  Highlight = ((Highlight + Delta) % N + N) % N;
-}
-
-void USimDriveCalibMenu::HighlightFinish()
-{
-  Highlight = bProfiles ? Highlight : Items.Num() + 2;
-}
-
-void USimDriveCalibMenu::Activate(int32 Entry)
-{
-  Highlight = Entry;
-  if (bProfiles)
-  {
-    const int32 N = Profiles.Num();
-    if (Entry < N) { if (OnProfile) { OnProfile(Entry); } }
-    else if (Entry == N) { if (OnNewProfile) { OnNewProfile(); } }
-    else if (Entry == N + 1) { if (OnLeave) { OnLeave(); } }
     return;
   }
-  const int32 N = Items.Num();
-  if (Entry < N) { if (OnStep) { OnStep(Entry); } }
-  else if (Entry == N + 0) { if (OnMargin) { OnMargin(-0.5); } }
-  else if (Entry == N + 1) { if (OnMargin) { OnMargin(0.5); } }
-  else if (Entry == N + 2) { if (OnFinishStep) { OnFinishStep(); } }
-  else if (Entry == N + 3) { if (OnLeave) { OnLeave(); } }
+  Highlight = ((Highlight + Delta) % N + N) % N;
+  Action = 0;
+}
+
+bool USimDriveCalibMenu::Side(int32 Delta)
+{
+  if (!Rows.IsValidIndex(Highlight) || Rows[Highlight].Actions.Num() == 0)
+  {
+    return false;
+  }
+  const int32 N = Rows[Highlight].Actions.Num();
+  Action = ((Action + Delta) % N + N) % N;
+  return true;
+}
+
+void USimDriveCalibMenu::ActivateHighlight()
+{
+  if (Rows.IsValidIndex(Highlight) && OnActivate)
+  {
+    OnActivate(Highlight, Action);
+  }
 }
 
 void USimDriveCalibMenu::SetAnchors(const TArray<FAnchorLine> &Lines)
@@ -252,64 +188,65 @@ void USimDriveCalibMenu::RebuildAnchors()
 
 void USimDriveCalibMenu::Rebuild()
 {
-  if (!StepBox.IsValid())
+  if (!RowBox.IsValid())
   {
     return;
   }
-  StepBox->ClearChildren();
-  if (bProfiles)
+  RowBox->ClearChildren();
+  for (int32 R = 0; R < Rows.Num(); ++R)
   {
-    // one configuration per row (the one in use in dark blue, marked), then new and leave
-    for (int32 I = 0; I < Profiles.Num(); ++I)
-    {
-      const FString Label = (I == ProfileInUse ? TEXT("● ") : TEXT("")) + Profiles[I]
-          + (I == ProfileInUse ? TEXT("  (en uso)") : TEXT(""));
-      StepBox->AddSlot().AutoHeight()
+    const FRow &Row = Rows[R];
+    const bool bHasActions = Row.Actions.Num() > 0;
+    // whole row lit only when it has no actions (on rows with actions the chosen action is lit)
+    auto RowLit = [this, R, bHasActions]() { return Highlight == R && !bHasActions; };
+    TSharedRef<SHorizontalBox> Line = SNew(SHorizontalBox)
+      + SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
         [
-          MenuButton(FText::FromString(Label), FLinearColor::White, [this, I]() { Activate(I); },
-              [this, I]() { return bProfiles && Highlight == I; },
-              [this, I]() { return bProfiles && ProfileInUse == I; })
+          SNew(SButton).ButtonStyle(&Plain()).VAlign(VAlign_Center)
+            .OnClicked_Lambda([this, R]() { Highlight = R; Action = 0; if (OnActivate) { OnActivate(R, 0); } return FReply::Handled(); })
+            [
+              SNew(STextBlock).Text(FText::FromString(Row.Label)).Font(Font(19))
+                .ColorAndOpacity_Lambda([RowLit, Colour = Row.Colour]() { return FSlateColor(RowLit() ? FLinearColor::Black : Colour); })
+            ]
+        ];
+    if (!Row.Value.IsEmpty())
+    {
+      Line->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(8, 0, 4, 0)
+        [
+          SNew(STextBlock).Text(FText::FromString(TEXT("◀ ") + Row.Value + TEXT(" ▶"))).Font(Font(19))
+            .ColorAndOpacity_Lambda([RowLit]() { return FSlateColor(RowLit() ? FLinearColor::Black : Accent); })
         ];
     }
-    if (Profiles.Num() == 0)
+    for (int32 A = 0; A < Row.Actions.Num(); ++A)
     {
-      StepBox->AddSlot().AutoHeight().Padding(4.0f, 2.0f)
+      auto ActionLit = [this, R, A]() { return Highlight == R && Action == A; };
+      Line->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(4, 0, 0, 0)
         [
-          SNew(STextBlock).Text(FText::FromString(TEXT("Todavía no hay ninguna configuración guardada")))
-            .Font(Font(16)).ColorAndOpacity(FLinearColor(0.8f, 0.8f, 0.8f))
+          SNew(SBorder).BorderImage(White()).Padding(FMargin(10.0f, 4.0f))
+            .BorderBackgroundColor_Lambda([ActionLit]() { return FSlateColor(ActionLit() ? RowHighlight : ActionIdle); })
+            [
+              SNew(SButton).ButtonStyle(&Plain())
+                .OnClicked_Lambda([this, R, A]() { Highlight = R; Action = A; if (OnActivate) { OnActivate(R, A); } return FReply::Handled(); })
+                [
+                  SNew(STextBlock).Text(FText::FromString(Row.Actions[A])).Font(Font(17))
+                    .ColorAndOpacity_Lambda([ActionLit]() { return FSlateColor(ActionLit() ? FLinearColor::Black : FLinearColor::White); })
+                ]
+            ]
         ];
     }
-    const int32 N = Profiles.Num();
-    StepBox->AddSlot().AutoHeight().Padding(0, 6, 0, 0)
+    RowBox->AddSlot().AutoHeight().Padding(0, 2)
       [
-        MenuButton(FText::FromString(TEXT("+ Nueva configuración")), Accent, [this, N]() { Activate(N); },
-            [this, N]() { return bProfiles && Highlight == N; })
+        SNew(SBox).HeightOverride(42.0f)
+        [
+          SNew(SBorder).BorderImage(White()).Padding(FMargin(10.0f, 2.0f)).VAlign(VAlign_Center)
+            .BorderBackgroundColor_Lambda([RowLit, bCurrent = Row.bCurrent]()
+            {
+              return FSlateColor(RowLit() ? RowHighlight : (bCurrent ? RowCurrent : RowIdle));
+            })
+            [
+              Line
+            ]
+        ]
       ];
-    StepBox->AddSlot().AutoHeight()
-      [
-        MenuButton(FText::FromString(TEXT("Salir")), FLinearColor(1.0f, 0.5f, 0.45f), [this, N]() { Activate(N + 1); },
-            [this, N]() { return bProfiles && Highlight == N + 1; })
-      ];
-    return;
-  }
-  // two columns of step buttons: ✔ done, ▶ active, ○ pending
-  TSharedPtr<SHorizontalBox> Row;
-  for (int32 I = 0; I < Items.Num(); ++I)
-  {
-    if (I % 2 == 0)
-    {
-      StepBox->AddSlot().AutoHeight()[SAssignNew(Row, SHorizontalBox)];
-    }
-    const FString Mark = I == Active ? TEXT("▶ ") : (Items[I].bDone ? TEXT("✔ ") : TEXT("○ "));
-    const FLinearColor Colour = I == Active ? Accent : (Items[I].bDone ? Done : FLinearColor::White);
-    Row->AddSlot().FillWidth(1.0f)
-      [
-        MenuButton(FText::FromString(Mark + Items[I].Label), Colour, [this, I]() { Activate(I); },
-            [this, I]() { return !bProfiles && Highlight == I; })
-      ];
-  }
-  if (Items.Num() % 2 == 1 && Row.IsValid())
-  {
-    Row->AddSlot().FillWidth(1.0f)[SNullWidget::NullWidget];
   }
 }

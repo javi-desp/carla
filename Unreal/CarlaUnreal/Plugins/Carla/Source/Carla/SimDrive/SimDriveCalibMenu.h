@@ -1,4 +1,5 @@
-// SimDrive (Robix Technologies): 3D menu of the in-headset cockpit calibration.
+// SimDrive (Robix Technologies): the headset menus (cockpit configurations and calibration, F8;
+// simulation, F2).
 //
 // This work is licensed under the terms of the MIT license.
 // For a copy, see <https://opensource.org/licenses/MIT>.
@@ -12,12 +13,11 @@
 
 #include "SimDriveCalibMenu.generated.h"
 
-/// Floating panel (shown by a WidgetComponent that goes with the right controller): built in Slate from
-/// C++, no editor asset. Two pages:
-/// - Configurations (first): the saved cockpit calibrations, the one in use in dark blue, "new" and leave.
-/// - Calibration: one button per step with its state, margin -/+, finish step and leave.
-/// The joystick moves a light-blue highlight (black text) and A runs it; the calibrator fills the page
-/// with SetProfiles / SetState and hears the choices through the callbacks.
+/// Floating panel (a WidgetComponent that goes with the left controller, or flat on the screen), built
+/// in Slate from C++ with no editor asset. A page is a title, a list of rows, a status line and a help
+/// footer. A row has a label, an optional value (changed with the joystick left/right) and optional
+/// action buttons (chosen with left/right). The joystick's row is light blue with black text (on rows
+/// with actions, the chosen action); a row marked current is dark blue. A runs the row (OnActivate).
 UCLASS(NotBlueprintable)
 class CARLA_API USimDriveCalibMenu : public UUserWidget
 {
@@ -25,22 +25,21 @@ class CARLA_API USimDriveCalibMenu : public UUserWidget
 
 public:
 
-  struct FItem
+  struct FRow
   {
     FString Label;
-    bool bDone = false;
+    FString Value;
+    FLinearColor Colour = FLinearColor::White;
+    bool bCurrent = false;
+    TArray<FString> Actions;
+
+    bool operator==(const FRow &O) const
+    {
+      return Label == O.Label && Value == O.Value && Colour == O.Colour && bCurrent == O.bCurrent && Actions == O.Actions;
+    }
   };
 
-  /// Calibration page: steps (in order) and which one is active; Status is a line under the buttons.
-  void SetState(const TArray<FItem> &Steps, int32 Current, const FString &Status);
-
-  /// Configurations page: saved calibrations by name and the one in use (INDEX_NONE: none).
-  void SetProfiles(const TArray<FString> &Names, int32 InUse, const FString &Status);
-
-  bool IsProfilesPage() const { return bProfiles; }
-
-  /// Configuration under the highlight (INDEX_NONE if the highlight is on "new" or "leave").
-  int32 HighlightedProfile() const { return bProfiles && Highlight < Profiles.Num() ? Highlight : INDEX_NONE; }
+  void SetPage(const FString &Title, const TArray<FRow> &Rows, const FString &Status, const FString &Footer);
 
   /// Touched points ("Ancla A  x y z"), one coloured line each, in the panel's bottom-right corner.
   struct FAnchorLine
@@ -50,22 +49,18 @@ public:
   };
   void SetAnchors(const TArray<FAnchorLine> &Lines);
 
-  /// Joystick navigation (Meta anchors sample style). Calibration page: the steps, then margin -,
-  /// margin +, finish step and leave. Configurations page: the configurations, new, leave.
-  /// Activate runs an entry (also what a ray click does).
-  int32 NumEntries() const;
-  void MoveHighlight(int32 Delta);
-  void HighlightFinish();
-  void SetHighlight(int32 Entry) { Highlight = Entry; }
-  void ActivateHighlight() { Activate(Highlight); }
-  void Activate(int32 Entry);
+  int32 GetHighlight() const { return Highlight; }
+  int32 GetAction() const { return Action; }
+  void SetHighlight(int32 Row, int32 InAction = 0);
+  /// Up/down through the rows (wraps).
+  void Move(int32 Delta);
+  /// Left/right: changes the chosen action on a row with actions (true). False when the row has no
+  /// actions: the caller changes the row's value.
+  bool Side(int32 Delta);
+  void ActivateHighlight();
 
-  TFunction<void(int32 Step)> OnStep;
-  TFunction<void(double DeltaCm)> OnMargin;
-  TFunction<void()> OnFinishStep;
-  TFunction<void()> OnLeave;
-  TFunction<void(int32 Profile)> OnProfile;
-  TFunction<void()> OnNewProfile;
+  /// A on a row (or a click of the ray): the row and, on rows with actions, which one.
+  TFunction<void(int32 Row, int32 Action)> OnActivate;
 
 protected:
 
@@ -76,14 +71,13 @@ private:
   void Rebuild();
   void RebuildAnchors();
 
-  TArray<FItem> Items;
-  int32 Active = 0;
+  FString Title;
+  TArray<FRow> Rows;
   FString StatusLine;
+  FString Footer;
   int32 Highlight = 0;
-  bool bProfiles = false;
-  TArray<FString> Profiles;
-  int32 ProfileInUse = INDEX_NONE;
-  TSharedPtr<class SVerticalBox> StepBox;
+  int32 Action = 0;
+  TSharedPtr<class SVerticalBox> RowBox;
   TArray<FAnchorLine> Anchors;
   TSharedPtr<class SVerticalBox> AnchorBox;
 };
