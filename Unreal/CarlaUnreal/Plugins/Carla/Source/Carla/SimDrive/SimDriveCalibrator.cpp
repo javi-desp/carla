@@ -39,16 +39,20 @@ namespace
       TEXT("Windows to calibrate, in order (comma separated names)."));
 
   TAutoConsoleVariable<float> CVarMenuBrightness(
-      TEXT("simdrive.Calib.MenuBrightness"), 60.0f,
+      TEXT("simdrive.Calib.MenuBrightness"), 800.0f,  // chosen in the Quest over Link, 12/7
       TEXT("Brightness of the 3D calibration menu: the panel goes through the scene's exposure, which in daylight ")
       TEXT("makes an unlit panel dark (1 = as drawn)."));
+
+  TAutoConsoleVariable<float> CVarPointBrightness(
+      TEXT("simdrive.Calib.PointBrightness"), 60.0f,
+      TEXT("Brightness of the coloured points, the tip dot and axes and the ray (emissive, also darkened by the exposure)."));
 
   TAutoConsoleVariable<int32> CVarMenuOnController(
       TEXT("simdrive.Calib.MenuOnController"), 1,
       TEXT("1: the calibration menu goes with the right controller (joystick + A). 0: beside the instructions."));
 
   TAutoConsoleVariable<int32> CVarMenuLayer(
-      TEXT("simdrive.Calib.MenuLayer"), 1,
+      TEXT("simdrive.Calib.MenuLayer"), 0,
       TEXT("1: in the headset the menu is a stereo layer composited by the runtime (sharp, its own ")
       TEXT("brightness, not touched by the exposure or the passthrough mask). 0: the 3D widget."));
 
@@ -152,6 +156,11 @@ ASimDriveCalibrator::ASimDriveCalibrator(const FObjectInitializer &ObjectInitial
   // three axes at the controller tip (red forward, green right, blue up), like Meta's anchors sample:
   // where the next point goes and how the controller is turned
   const TCHAR *AxisNames[] = {TEXT("TipAxisX"), TEXT("TipAxisY"), TEXT("TipAxisZ")};
+  TipDot = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("TipDot"));
+  TipDot->SetupAttachment(RightAim);
+  TipDot->SetStaticMesh(Sphere.Object);
+  TipDot->SetRelativeScale3D(FVector(0.012));  // 1.2 cm: exactly where the point goes
+  ShowThroughMask(TipDot);
   for (int32 A = 0; A < 3; ++A)
   {
     UStaticMeshComponent *Axis = CreateDefaultSubobject<UStaticMeshComponent>(AxisNames[A]);
@@ -547,7 +556,7 @@ void ASimDriveCalibrator::UpdateMenuWidget(USimDriveCalibMenu &W)
         Item.bDone = !Calib.Eye.IsNearlyZero() && !bEyeFromHead;
         break;
       case EStep::Marks:
-        Item.Label = TEXT("3 marcas");
+        Item.Label = TEXT("3 marcas de referencia");
         Item.bDone = Calib.Marks.Num() == 3;
         break;
       case EStep::Save:
@@ -642,13 +651,16 @@ void ASimDriveCalibrator::UpdateTipAxes()
   static const FVector Dirs[] = {FVector::ForwardVector, FVector::RightVector, FVector::UpVector};
   const FVector Tip = ParseVector(CVarCalibTip.GetValueOnGameThread(), FVector(4, 0, 0));
   constexpr double Length = 4.0;
+  TipDot->SetVisibility(bAimTracked);
+  TipDot->SetRelativeLocation(Tip);
+  Tint(TipDot, EmissiveMaterial, FLinearColor(1.0f, 0.05f, 0.05f), CVarPointBrightness.GetValueOnGameThread());
   for (int32 A = 0; A < TipAxes.Num(); ++A)
   {
     TipAxes[A]->SetVisibility(bAimTracked);
     TipAxes[A]->SetRelativeRotation(Turns[A]);
     TipAxes[A]->SetRelativeLocation(Tip + Dirs[A] * (Length * 0.5));
     TipAxes[A]->SetRelativeScale3D(FVector(0.003, 0.003, Length / 100.0));
-    Tint(TipAxes[A], EmissiveMaterial, Colours[A], CVarMenuBrightness.GetValueOnGameThread());
+    Tint(TipAxes[A], EmissiveMaterial, Colours[A], CVarPointBrightness.GetValueOnGameThread());
   }
 }
 
@@ -720,7 +732,7 @@ void ASimDriveCalibrator::UpdateBeam()
   const double Width = Pointer->IsOverInteractableWidget() ? 0.006 : 0.004;  // 0.6 / 0.4 cm
   Beam->SetRelativeLocation(FVector(Length * 0.5, 0.0, 0.0));
   Beam->SetRelativeScale3D(FVector(Width, Width, Length / 100.0));
-  Tint(Beam, EmissiveMaterial, FLinearColor(1.0f, 0.86f, 0.3f), CVarMenuBrightness.GetValueOnGameThread());
+  Tint(Beam, EmissiveMaterial, FLinearColor(1.0f, 0.86f, 0.3f), CVarPointBrightness.GetValueOnGameThread());
 }
 
 void ASimDriveCalibrator::UpdateMarkers()
@@ -734,7 +746,7 @@ void ASimDriveCalibrator::UpdateMarkers()
     ShowThroughMask(M);
     M->SetupAttachment(RootComponent);
     M->RegisterComponent();
-    Tint(M, EmissiveMaterial, AnchorColour(I), CVarMenuBrightness.GetValueOnGameThread());
+    Tint(M, EmissiveMaterial, AnchorColour(I), CVarPointBrightness.GetValueOnGameThread());
     Markers.Add(M);
     UTextRenderComponent *L = NewObject<UTextRenderComponent>(this);
     L->SetHorizontalAlignment(EHTA_Left);
@@ -803,7 +815,9 @@ void ASimDriveCalibrator::UpdateText()
       Instruction = TEXT("Siéntate normal y mira al frente\nA para guardar el ojo de referencia");
       break;
     case EStep::Marks:
-      Instruction = TEXT("Toca las 3 marcas fijas de la cabina (gatillo)\nA para guardarlas  ·  X saltar");
+      Instruction = TEXT("3 MARCAS DE REFERENCIA: toca 3 puntos fijos de la cabina real (pegatinas o tornillos\n")
+          TEXT("del salpicadero y los pilares, bien separados). Sirven para recolocar la calibracion\n")
+          TEXT("con F9 si las gafas pierden el seguimiento.  Gatillo: marca  ·  A guardar  ·  X saltar");
       break;
     case EStep::Save:
       Instruction = TEXT("A para guardar la calibración  ·  Y volver");
@@ -900,8 +914,28 @@ void ASimDriveCalibrator::Tick(float DeltaSeconds)
     // A runs the highlighted menu entry ("Terminar paso" unless the joystick moved)
     if (MenuWidget != nullptr) { MenuWidget->ActivateHighlight(); } else { Finish(); }
   }
-  const int32 Move = Pressed({TEXT("OculusTouch_Right_Thumbstick_Up"), TEXT("Up")}) ? -1
-      : Pressed({TEXT("OculusTouch_Right_Thumbstick_Down"), TEXT("Down")}) ? 1 : 0;
+  // OpenXR sends the thumbstick as axes, not as the up/down/left/right keys: one step each time the
+  // stick goes past half way (it has to come back near the centre before the next step)
+  const FVector2D Stick = Player != nullptr
+      ? FVector2D(Player->GetInputAnalogKeyState(EKeys::OculusTouch_Right_Thumbstick_X),
+                  Player->GetInputAnalogKeyState(EKeys::OculusTouch_Right_Thumbstick_Y))
+      : FVector2D::ZeroVector;
+  int32 StickY = 0, StickX = 0;
+  if (StickCentred)
+  {
+    StickY = Stick.Y > 0.6 ? -1 : (Stick.Y < -0.6 ? 1 : 0);  // up = previous entry
+    StickX = Stick.X > 0.6 ? 1 : (Stick.X < -0.6 ? -1 : 0);
+    if (StickY != 0 || StickX != 0)
+    {
+      StickCentred = false;
+    }
+  }
+  else if (Stick.Size() < 0.3)
+  {
+    StickCentred = true;
+  }
+  const int32 Move = (Pressed({TEXT("OculusTouch_Right_Thumbstick_Up"), TEXT("Up")}) || StickY < 0) ? -1
+      : (Pressed({TEXT("OculusTouch_Right_Thumbstick_Down"), TEXT("Down")}) || StickY > 0) ? 1 : 0;
   if (Move != 0 && MenuWidget != nullptr)
   {
     MenuWidget->MoveHighlight(Move);
@@ -918,8 +952,8 @@ void ASimDriveCalibrator::Tick(float DeltaSeconds)
     Message.Reset();
   }
   // margin: joystick right / left (up / down now moves through the menu)
-  const double Step = Pressed({TEXT("OculusTouch_Right_Thumbstick_Right"), TEXT("Add"), TEXT("Equals")}) ? 0.5
-      : Pressed({TEXT("OculusTouch_Right_Thumbstick_Left"), TEXT("Subtract"), TEXT("Hyphen")}) ? -0.5 : 0.0;
+  const double Step = (StickX > 0 || Pressed({TEXT("OculusTouch_Right_Thumbstick_Right"), TEXT("Add"), TEXT("Equals")})) ? 0.5
+      : (StickX < 0 || Pressed({TEXT("OculusTouch_Right_Thumbstick_Left"), TEXT("Subtract"), TEXT("Hyphen")})) ? -0.5 : 0.0;
   if (Step != 0.0)
   {
     Calib.MarginCm = FMath::Clamp(Calib.MarginCm + Step, -3.0, 6.0);

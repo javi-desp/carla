@@ -92,4 +92,18 @@ private:
   int32 TrackedFrames = 0;
   UPROPERTY()
   TObjectPtr<class UMaterialInstanceDynamic> MaskMaterial;
+
+  /// In the headset, until there is a car to sit in: the company logo on a face-locked runtime layer
+  /// (instead of the view from the map origin, usually under the ground). simdrive.Logo.
+  void UpdateLogo(bool bWanted);
+  /// Runs the lines of Saved/SimDrive/consola.txt as console commands (then deletes it).
+  void RunConsoleFile(float DeltaTime);
+  float ConsoleClock = 0.0f;
+  UPROPERTY()
+  TObjectPtr<AActor> LogoActor;
+  UPROPERTY()
+  TObjectPtr<class UStereoLayerComponent> LogoLayer;
+  UPROPERTY()
+  TObjectPtr<class UTexture2D> LogoTexture;
+  bool bLogoFailed = false;
 };

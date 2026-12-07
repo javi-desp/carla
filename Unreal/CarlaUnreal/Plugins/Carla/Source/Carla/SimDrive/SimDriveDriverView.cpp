@@ -15,6 +15,9 @@
 
 #include <util/ue-header-guard-begin.h>
 #include "Camera/CameraComponent.h"
+#include "Components/StereoLayerComponent.h"
+#include "Engine/Texture2D.h"
+#include "ImageUtils.h"
 #include "Engine/World.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
@@ -24,6 +27,8 @@
 #include "Engine/GameInstance.h"
 #include "InputCoreTypes.h"
 #include "Misc/Paths.h"
+#include "Misc/FileHelper.h"
+#include "HAL/FileManager.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "StereoRendering.h"
 #include "IXRTrackingSystem.h"
@@ -68,6 +73,11 @@ namespace
       TEXT("simdrive.Cabin.Debug"), 0.0f,
       TEXT("0..1: paint the passthrough area with a debug colour to check the mask on a monitor."),
       ECVF_Default);
+
+  TAutoConsoleVariable<FString> CVarLogo(
+      TEXT("simdrive.Logo"), TEXT("SimDrive/logo.jpg"),
+      TEXT("Image shown in the headset until the car appears (path, relative to the project's Content folder ")
+      TEXT("if not absolute). Empty: none."));
 
   TAutoConsoleVariable<int32> CVarInvertAlpha(
       TEXT("simdrive.Cabin.InvertAlpha"), 1,
@@ -575,8 +585,44 @@ void USimDriveDriverViewSubsystem::TryRecenter()
       *Position.ToString(), *Seat.ToString(), bAsked ? TEXT(" (F7)") : TEXT(""));
 }
 
+void USimDriveDriverViewSubsystem::RunConsoleFile(float DeltaTime)
+{
+  // Console mailbox for local tools (the CARLA API cannot run console commands): every half second,
+  // Saved/SimDrive/consola.txt is read, each line run as a console command, and the file deleted.
+  ConsoleClock -= DeltaTime;
+  if (ConsoleClock > 0.0f)
+  {
+    return;
+  }
+  ConsoleClock = 0.5f;
+  const FString Path = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("SimDrive"), TEXT("consola.txt"));
+  if (!FPaths::FileExists(Path))
+  {
+    return;
+  }
+  FString Text;
+  const bool bRead = FFileHelper::LoadFileToString(Text, *Path);
+  IFileManager::Get().Delete(*Path);
+  if (!bRead || GEngine == nullptr)
+  {
+    return;
+  }
+  TArray<FString> Lines;
+  Text.ParseIntoArrayLines(Lines);
+  for (const FString &Line : Lines)
+  {
+    const FString Command = Line.TrimStartAndEnd();
+    if (!Command.IsEmpty() && !Command.StartsWith(TEXT("#")))
+    {
+      UE_LOG(LogCarla, Log, TEXT("SimDrive console file: %s"), *Command);
+      GEngine->Exec(GetWorld(), *Command);
+    }
+  }
+}
+
 void USimDriveDriverViewSubsystem::Tick(float DeltaTime)
 {
+  RunConsoleFile(DeltaTime);
   const float StereoDelay = CVarVrStartDelay.GetValueOnGameThread();
   if (StereoDelay > 0.0f && !bStereoRequested && GetWorld() != nullptr && GetWorld()->GetTimeSeconds() > StereoDelay
       && GEngine != nullptr && GEngine->StereoRenderingDevice.IsValid())
@@ -595,6 +641,7 @@ void USimDriveDriverViewSubsystem::Tick(float DeltaTime)
   }
   if (Vehicle.IsValid() && View.IsValid())
   {
+    UpdateLogo(false);
     View->Camera->SetFieldOfView(CVarFov.GetValueOnGameThread());
     UpdateCabinDebug();
     if (MaskMaterial != nullptr && !bPassthroughStarted)
@@ -618,5 +665,58 @@ void USimDriveDriverViewSubsystem::Tick(float DeltaTime)
   if (AActor *Ego = FindEgoVehicle(CVarRoleName.GetValueOnGameThread()))
   {
     Attach(*Ego);
+  }
+  UpdateLogo(!View.IsValid());
+}
+
+void USimDriveDriverViewSubsystem::UpdateLogo(bool bWanted)
+{
+  const FString Setting = CVarLogo.GetValueOnGameThread();
+  const bool bShow = bWanted && !Setting.IsEmpty() && !bLogoFailed && GEngine != nullptr && GEngine->IsStereoscopic3D();
+  if (!bShow)
+  {
+    if (LogoLayer != nullptr)
+    {
+      LogoLayer->SetVisibility(false);
+    }
+    return;
+  }
+  if (LogoTexture == nullptr)
+  {
+    const FString Path = FPaths::IsRelative(Setting) ? FPaths::Combine(FPaths::ProjectContentDir(), Setting) : Setting;
+    LogoTexture = FImageUtils::ImportFileAsTexture2D(Path);
+    if (LogoTexture == nullptr)
+    {
+      bLogoFailed = true;
+      UE_LOG(LogCarla, Warning, TEXT("SimDrive: logo %s not loaded"), *Path);
+      return;
+    }
+  }
+  if (LogoLayer == nullptr && GetWorld() != nullptr)
+  {
+    FActorSpawnParameters Params;
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    LogoActor = GetWorld()->SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity, Params);
+    if (LogoActor == nullptr)
+    {
+      return;
+    }
+    LogoLayer = NewObject<UStereoLayerComponent>(LogoActor);
+    if (FProperty *Type = UStereoLayerComponent::StaticClass()->FindPropertyByName(TEXT("StereoLayerType")))
+    {
+      *Type->ContainerPtrToValuePtr<uint8>(LogoLayer) = static_cast<uint8>(SLT_FaceLocked);
+    }
+    LogoActor->SetRootComponent(LogoLayer);
+    LogoLayer->RegisterComponent();
+    // 2 m ahead and 5 m wide: the logo's black fills most of the view, like a loading room
+    LogoLayer->SetTexture(LogoTexture);
+    LogoLayer->SetQuadSize(FVector2D(500.0, 500.0));
+    LogoLayer->SetRelativeLocation(FVector(200.0, 0.0, 0.0));
+    LogoLayer->SetPriority(5);
+    UE_LOG(LogCarla, Log, TEXT("SimDrive: logo shown until the car appears"));
+  }
+  if (LogoLayer != nullptr)
+  {
+    LogoLayer->SetVisibility(true);
   }
 }

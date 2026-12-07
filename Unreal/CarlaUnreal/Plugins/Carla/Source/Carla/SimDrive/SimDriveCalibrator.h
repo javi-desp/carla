@@ -98,6 +98,9 @@ private:
   TObjectPtr<class UStereoLayerComponent> MenuLayer;
   UPROPERTY()
   TArray<TObjectPtr<UStaticMeshComponent>> TipAxes;
+  UPROPERTY()
+  TObjectPtr<UStaticMeshComponent> TipDot;
+  bool StickCentred = true;
   bool bAimTracked = false;
   float AimLogClock = 0.0f;
   FString AimSource;
