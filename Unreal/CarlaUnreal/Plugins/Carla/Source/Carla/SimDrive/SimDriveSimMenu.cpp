@@ -43,77 +43,16 @@ namespace
 ASimDriveSimMenu::ASimDriveSimMenu(const FObjectInitializer &ObjectInitializer)
   : Super(ObjectInitializer)
 {
-  PrimaryActorTick.bCanEverTick = true;
-  RootComponent = CreateDefaultSubobject<USceneComponent>(TEXT("TrackingOrigin"));
-  LeftAim = CreateDefaultSubobject<USceneComponent>(TEXT("LeftAim"));
-  LeftAim->SetupAttachment(RootComponent);
-  Menu = CreateDefaultSubobject<UWidgetComponent>(TEXT("Menu"));
-  Menu->SetupAttachment(RootComponent);
-  Menu->SetWidgetSpace(EWidgetSpace::World);
-  Menu->SetDrawSize(FVector2D(640.0, 560.0));
-  Menu->SetRelativeScale3D(FVector(0.03));
-  Menu->SetBlendMode(EWidgetBlendMode::Opaque);
-  Menu->SetWidgetClass(USimDriveCalibMenu::StaticClass());
-  Menu->SetTwoSided(false);
-  Menu->SetTickWhenOffscreen(true);
-  Menu->SetRenderCustomDepth(true);  // visible through the mixed-reality mask (stencil 1)
-  Menu->SetCustomDepthStencilValue(1);
-  Menu->SetCastShadow(false);
-  Menu->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+  PrimaryActorTick.bCanEverTick = false;
   PlaceKeys = {TEXT("calzada"), TEXT("aleatorio")};
   PlaceNames = {TEXT("En la calzada"), TEXT("Sitio aleatorio")};
 }
 
-void ASimDriveSimMenu::Begin(ASimDriveDriverView &InView)
+void ASimDriveSimMenu::Begin()
 {
-  View = &InView;
-  AttachToActor(&InView, FAttachmentTransformRules::SnapToTargetNotIncludingScale);
-  const bool bHmd = GEngine != nullptr && GEngine->IsStereoscopic3D();
-  if (!bHmd)
-  {
-    // on a monitor: flat on the screen, the 3D one hidden
-    Menu->SetVisibility(false);
-    if (APlayerController *Player = GetWorld()->GetFirstPlayerController())
-    {
-      if (USimDriveCalibMenu *Flat = CreateWidget<USimDriveCalibMenu>(Player, USimDriveCalibMenu::StaticClass()))
-      {
-        Flat->AddToViewport(11);
-        Flat->SetPositionInViewport(FVector2D(20.0, 60.0));
-        Flat->SetDesiredSizeInViewport(FVector2D(640.0, 560.0));
-        ScreenMenu = Flat;
-      }
-    }
-  }
   Status = TEXT("Preguntando al panel del instructor…");
   FetchState();
   UE_LOG(LogCarla, Log, TEXT("SimDrive: simulation menu open (panel %s)"), *CVarPanelUrl.GetValueOnGameThread());
-}
-
-void ASimDriveSimMenu::EndPlay(const EEndPlayReason::Type Reason)
-{
-  if (ScreenMenu != nullptr)
-  {
-    ScreenMenu->RemoveFromParent();
-    ScreenMenu = nullptr;
-  }
-  Super::EndPlay(Reason);
-}
-
-bool ASimDriveSimMenu::Pressed(const TArray<FName> &Keys) const
-{
-  const APlayerController *Player = GetWorld() != nullptr ? GetWorld()->GetFirstPlayerController() : nullptr;
-  if (Player == nullptr)
-  {
-    return false;
-  }
-  for (const FName &Key : Keys)
-  {
-    if (Player->WasInputKeyJustPressed(FKey(Key)))
-    {
-      return true;
-    }
-  }
-  return false;
 }
 
 void ASimDriveSimMenu::FetchState()
@@ -198,7 +137,7 @@ void ASimDriveSimMenu::Post(const FString &Path, const FString &Json, const FStr
   Request->ProcessRequest();
 }
 
-void ASimDriveSimMenu::OnMenu(int32 Row)
+bool ASimDriveSimMenu::OnMenu(int32 Row)
 {
   switch (Row)
   {
@@ -227,9 +166,9 @@ void ASimDriveSimMenu::OnMenu(int32 Row)
           bPaused ? TEXT("En pausa") : TEXT("En marcha"));
       break;
     default:
-      bClose = true;
-      break;
+      return false;  // "Cerrar"
   }
+  return true;
 }
 
 void ASimDriveSimMenu::OnSide(int32 Row, int32 Delta)
@@ -247,16 +186,16 @@ void ASimDriveSimMenu::OnSide(int32 Row, int32 Delta)
   }
 }
 
-void ASimDriveSimMenu::Refresh()
+TArray<USimDriveCalibMenu::FRow> ASimDriveSimMenu::Rows() const
 {
-  TArray<USimDriveCalibMenu::FRow> Rows;
-  auto Add = [&Rows](const FString &Label, const FString &Value, const FLinearColor &Colour = FLinearColor::White)
+  TArray<USimDriveCalibMenu::FRow> Out;
+  auto Add = [&Out](const FString &Label, const FString &Value, const FLinearColor &Colour = FLinearColor::White)
   {
     USimDriveCalibMenu::FRow Row;
     Row.Label = Label;
     Row.Value = Value;
     Row.Colour = Colour;
-    Rows.Add(Row);
+    Out.Add(Row);
   };
   Add(TEXT("Reaparecer"), PlaceNames[Place]);
   Add(TEXT("Coches"), FString::FromInt(Cars));
@@ -265,87 +204,6 @@ void ASimDriveSimMenu::Refresh()
   Add(TEXT("Hora"), FString::Printf(TEXT("%02d:00"), Hour));
   Add(TEXT("Evento"), Events[Event][1]);
   Add(bPaused ? TEXT("Reanudar") : TEXT("Pausar"), FString(), FLinearColor(1.0f, 0.86f, 0.3f));
-  Add(TEXT("Cerrar (F2)"), FString(), FLinearColor(1.0f, 0.5f, 0.45f));
-  for (USimDriveCalibMenu *W : {Cast<USimDriveCalibMenu>(Menu->GetUserWidgetObject()), ScreenMenu.Get()})
-  {
-    if (W == nullptr)
-    {
-      continue;
-    }
-    if (!W->OnActivate)
-    {
-      TWeakObjectPtr<ASimDriveSimMenu> Self = this;
-      W->OnActivate = [Self](int32 Row, int32) { if (Self.IsValid()) { Self->OnMenu(Row); } };
-    }
-    W->SetPage(TEXT("SIMDRIVE · Simulación"), Rows, Status,
-        TEXT("Joystick izq. ↑↓ elegir · ←→ cambiar el valor\nGatillo izq., X o A: aplicar"));
-  }
-}
-
-void ASimDriveSimMenu::PlaceMenu()
-{
-  // above the left controller, turned to the eyes; without it, 60 cm in front of the head
-  const ASimDriveDriverView *V = View.Get();
-  if (V == nullptr)
-  {
-    return;
-  }
-  const FTransform Head = V->Camera->GetRelativeTransform();
-  FVector Where;
-  if (bLeftTracked)
-  {
-    Where = LeftAim->GetRelativeLocation() + FVector(0.0, 0.0, 14.0);
-  }
-  else
-  {
-    const FVector Gaze = Head.GetRotation().Vector();
-    const FVector Look = FVector(Gaze.X, Gaze.Y, 0.0).GetSafeNormal();
-    Where = Head.GetLocation() + (Look.IsNearlyZero() ? FVector::ForwardVector : Look) * 60.0 + FVector(0.0, 0.0, -10.0);
-  }
-  const FVector ToHead = Head.GetLocation() - Where;
-  Menu->SetRelativeLocation(Where);
-  Menu->SetRelativeRotation(ToHead.IsNearlyZero() ? FRotator::ZeroRotator : ToHead.Rotation());
-}
-
-void ASimDriveSimMenu::Tick(float DeltaSeconds)
-{
-  Super::Tick(DeltaSeconds);
-  FTransform LeftPose;
-  bLeftTracked = ASimDriveCalibrator::ControllerPose(this, false, LeftPose);
-  if (bLeftTracked)
-  {
-    LeftAim->SetRelativeTransform(LeftPose);
-  }
-  const APlayerController *Player = GetWorld() != nullptr ? GetWorld()->GetFirstPlayerController() : nullptr;
-  USimDriveCalibMenu *Widget = ScreenMenu != nullptr ? ScreenMenu.Get() : Cast<USimDriveCalibMenu>(Menu->GetUserWidgetObject());
-  if (Player != nullptr && Widget != nullptr)
-  {
-    int32 StepX = 0, StepY = 0;
-    ASimDriveCalibrator::StickSteps(FVector2D(Player->GetInputAnalogKeyState(EKeys::OculusTouch_Left_Thumbstick_X),
-        Player->GetInputAnalogKeyState(EKeys::OculusTouch_Left_Thumbstick_Y)), bCentred, StepX, StepY);
-    if (Pressed({TEXT("Up")})) { StepY = -1; }
-    if (Pressed({TEXT("Down")})) { StepY = 1; }
-    if (Pressed({TEXT("Left")})) { StepX = -1; }
-    if (Pressed({TEXT("Right")})) { StepX = 1; }
-    if (StepY != 0)
-    {
-      Widget->Move(StepY);
-    }
-    if (StepX != 0)
-    {
-      OnSide(Widget->GetHighlight(), StepX);
-    }
-    if (Pressed({TEXT("OculusTouch_Left_Trigger_Click"), TEXT("OculusTouch_Left_X_Click"), TEXT("OculusTouch_Right_A_Click"), TEXT("Enter")}))
-    {
-      Widget->ActivateHighlight();
-    }
-  }
-  Refresh();
-  PlaceMenu();
-  float Brightness = 800.0f;
-  if (IConsoleVariable *Var = IConsoleManager::Get().FindConsoleVariable(TEXT("simdrive.Calib.MenuBrightness")))
-  {
-    Brightness = Var->GetFloat();
-  }
-  Menu->SetTintColorAndOpacity(FLinearColor(Brightness, Brightness, Brightness, 1.0f));
+  Add(TEXT("Cerrar"), FString(), FLinearColor(1.0f, 0.5f, 0.45f));
+  return Out;
 }

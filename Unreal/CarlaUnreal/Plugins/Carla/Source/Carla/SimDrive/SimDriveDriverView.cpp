@@ -359,25 +359,35 @@ void USimDriveDriverViewSubsystem::StartPassthrough()
 
 void USimDriveDriverViewSubsystem::UpdateSimMenu()
 {
-  // F2: the simulation menu (respawn, traffic, pedestrians, weather, events); F2 again or "Cerrar" closes it
+  // F2: the simulation menu (respawn, traffic, pedestrians, weather, events), shown by a calibrator
+  // on its simulation page (the same menu as F8); F2 again, B or "Cerrar" closes it
   UWorld *World = GetWorld();
   APlayerController *Player = World != nullptr ? World->GetFirstPlayerController() : nullptr;
-  ASimDriveSimMenu *Open = SimMenu.Get();
+  ASimDriveCalibrator *Shown = SimView.Get();
   const bool bToggle = Player != nullptr && Player->WasInputKeyJustPressed(EKeys::F2);
-  if (Open != nullptr && (bToggle || Open->WantsToClose()))
+  if (Shown != nullptr && (bToggle || Shown->WantsToLeave()))
   {
-    Open->Destroy();
+    Shown->Destroy();
+    SimView.Reset();
+    if (ASimDriveSimMenu *Logic = SimMenu.Get())
+    {
+      Logic->Destroy();
+    }
     SimMenu.Reset();
     return;
   }
-  if (Open == nullptr && bToggle && View.IsValid())
+  if (Shown == nullptr && bToggle && View.IsValid() && !Calibrator.IsValid())
   {
     FActorSpawnParameters Params;
     Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    if (ASimDriveSimMenu *NewMenu = World->SpawnActor<ASimDriveSimMenu>(ASimDriveSimMenu::StaticClass(), FTransform::Identity, Params))
+    ASimDriveSimMenu *Logic = World->SpawnActor<ASimDriveSimMenu>(ASimDriveSimMenu::StaticClass(), FTransform::Identity, Params);
+    ASimDriveCalibrator *Menu = World->SpawnActor<ASimDriveCalibrator>(ASimDriveCalibrator::StaticClass(), View->GetActorTransform(), Params);
+    if (Logic != nullptr && Menu != nullptr)
     {
-      NewMenu->Begin(*View);
-      SimMenu = NewMenu;
+      Logic->Begin();
+      Menu->BeginSim(*View, *Logic);
+      SimMenu = Logic;
+      SimView = Menu;
     }
   }
 }
@@ -386,11 +396,11 @@ void USimDriveDriverViewSubsystem::UpdateCalibration()
 {
   UWorld *World = GetWorld();
   APlayerController *Player = World != nullptr ? World->GetFirstPlayerController() : nullptr;
-  if (Player != nullptr && Player->WasInputKeyJustPressed(EKeys::F8))
+  if (Player != nullptr && !SimView.IsValid() && Player->WasInputKeyJustPressed(EKeys::F8))
   {
     CVarCalib->Set(CVarCalib.GetValueOnGameThread() == 0 ? 1 : 0, ECVF_SetByConsole);
   }
-  if (Player != nullptr && Player->WasInputKeyJustPressed(EKeys::F9))
+  if (Player != nullptr && !SimView.IsValid() && Player->WasInputKeyJustPressed(EKeys::F9))
   {
     CVarCalib->Set(CVarCalib.GetValueOnGameThread() == 0 ? 2 : 0, ECVF_SetByConsole);
   }
@@ -573,6 +583,11 @@ void USimDriveDriverViewSubsystem::Release()
     OldMenu->Destroy();
   }
   SimMenu.Reset();
+  if (ASimDriveCalibrator *OldSimView = SimView.Get())
+  {
+    OldSimView->Destroy();
+  }
+  SimView.Reset();
   if (ASimDriveCabin *OldCabin = Cabin.Get())
   {
     OldCabin->Destroy();

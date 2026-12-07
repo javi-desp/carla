@@ -88,6 +88,7 @@ private:
   TWeakObjectPtr<class ASimDriveCalibrator> Calibrator;
   /// F2: simulation menu in the headset (talks to the instructor panel).
   TWeakObjectPtr<class ASimDriveSimMenu> SimMenu;
+  TWeakObjectPtr<class ASimDriveCalibrator> SimView;
   void UpdateSimMenu();
   bool bPassthroughStarted = false;
   bool bStereoRequested = false;

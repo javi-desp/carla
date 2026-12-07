@@ -11,16 +11,14 @@
 #include "GameFramework/Actor.h"
 #include <util/ue-header-guard-end.h>
 
+#include "Carla/SimDrive/SimDriveCalibMenu.h"
+
 #include "SimDriveSimMenu.generated.h"
 
-class UWidgetComponent;
-class USimDriveCalibMenu;
-class ASimDriveDriverView;
-
-/// The same floating menu as the calibration (left controller: joystick up/down chooses, left/right
-/// changes the value, trigger or X applies). Each row is a request to the instructor panel's API
-/// (simdrive.Panel.Url, by default http://127.0.0.1:8080), so it does what the panel does: the panel
-/// must be running (py -3.12 scripts\control_panel.py). On a monitor it shows flat on the screen.
+/// The rows and actions of the F2 menu; it is shown and driven by an ASimDriveCalibrator on its
+/// simulation page, the same menu as the calibration (left controller, same colours). Each row is a
+/// request to the instructor panel's API (simdrive.Panel.Url, by default http://127.0.0.1:8080), so it
+/// does what the panel does: the panel must be running (py -3.12 scripts\control_panel.py).
 UCLASS(NotPlaceable)
 class CARLA_API ASimDriveSimMenu : public AActor
 {
@@ -30,40 +28,23 @@ public:
 
   ASimDriveSimMenu(const FObjectInitializer &ObjectInitializer);
 
-  /// Hangs from the driver view's tracking origin (like the calibrator) and asks the panel its state.
-  void Begin(ASimDriveDriverView &View);
+  /// Asks the panel its state (current traffic, pedestrians, respawn spots).
+  void Begin();
 
-  /// "Cerrar" chosen: the owner destroys the menu.
-  bool WantsToClose() const { return bClose; }
+  TArray<USimDriveCalibMenu::FRow> Rows() const;
+  const FString &GetStatus() const { return Status; }
 
-  virtual void Tick(float DeltaSeconds) override;
-  virtual void EndPlay(const EEndPlayReason::Type Reason) override;
-
-  UPROPERTY(VisibleAnywhere)
-  TObjectPtr<UWidgetComponent> Menu;
-
-  UPROPERTY(VisibleAnywhere)
-  TObjectPtr<USceneComponent> LeftAim;
+  /// A on a row: applies it. Returns false on "Cerrar".
+  bool OnMenu(int32 Row);
+  /// Left/right on a row: changes its value.
+  void OnSide(int32 Row, int32 Delta);
 
 private:
 
-  void Refresh();
-  void OnMenu(int32 Row);
-  void OnSide(int32 Row, int32 Delta);
-  void PlaceMenu();
-  bool Pressed(const TArray<FName> &Keys) const;
   /// POST to the panel; Done is shown when it answers ok.
   void Post(const FString &Path, const FString &Json, const FString &Done);
   void FetchState();
 
-  TWeakObjectPtr<ASimDriveDriverView> View;
-
-  UPROPERTY()
-  TObjectPtr<USimDriveCalibMenu> ScreenMenu;
-
-  bool bClose = false;
-  bool bCentred = true;
-  bool bLeftTracked = false;
   /// Respawn spots: keys for /api/respawn and what the menu shows.
   TArray<FString> PlaceKeys;
   TArray<FString> PlaceNames;

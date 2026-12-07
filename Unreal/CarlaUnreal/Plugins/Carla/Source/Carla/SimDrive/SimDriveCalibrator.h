@@ -51,6 +51,10 @@ public:
 
   void Begin(ASimDriveDriverView &View, ASimDriveCabin &Cabin, const FSimDriveCalibration &Start, bool bRealign = false);
 
+  /// F2: the same menu on its simulation page, with the rows and actions of a simulation menu
+  /// (no calibration, no cabin needed). B or "Cerrar" leaves (WantsToLeave).
+  void BeginSim(ASimDriveDriverView &View, class ASimDriveSimMenu &Sim);
+
   virtual void Tick(float DeltaSeconds) override;
 
   virtual void EndPlay(const EEndPlayReason::Type Reason) override;
@@ -111,6 +115,10 @@ private:
   void TickProfilesPage();
   static void SetCabinPath(const FString &Path);
   bool bProfilesPage = false;
+  bool bSimPage = false;
+  TWeakObjectPtr<class ASimDriveSimMenu> Sim;
+  void TickSimPage();
+  void ShowScreenMenuIfNoHeadset();
   TArray<FString> ProfileNames;
   int32 ProfileInUse = INDEX_NONE;
   int32 PendingDelete = INDEX_NONE;

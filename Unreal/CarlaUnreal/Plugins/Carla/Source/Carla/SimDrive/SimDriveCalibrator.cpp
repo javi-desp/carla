@@ -8,6 +8,7 @@
 #include "Carla/SimDrive/SimDriveCabin.h"
 #include "Carla/SimDrive/SimDriveCalibMenu.h"
 #include "Carla/SimDrive/SimDriveDriverView.h"
+#include "Carla/SimDrive/SimDriveSimMenu.h"
 #include "Carla.h"
 
 #include <util/ue-header-guard-begin.h>
@@ -122,7 +123,7 @@ ASimDriveCalibrator::ASimDriveCalibrator(const FObjectInitializer &ObjectInitial
   Menu = CreateDefaultSubobject<UWidgetComponent>(TEXT("Menu"));
   Menu->SetupAttachment(Text);
   Menu->SetWidgetSpace(EWidgetSpace::World);
-  Menu->SetDrawSize(FVector2D(640.0, 600.0));  // room for the anchors' coordinates in the corner
+  Menu->SetDrawSize(FVector2D(640.0, 820.0));  // 12 rows on the calibration page + the coordinates corner
   Menu->SetRelativeScale3D(FVector(0.05));
   Menu->SetRelativeLocation(FVector(0.0, 36.0, -4.0));
   // opaque: a translucent panel does not write the custom-depth stencil, so the passthrough mask let
@@ -257,6 +258,56 @@ void ASimDriveCalibrator::Begin(ASimDriveDriverView &InView, ASimDriveCabin &InC
   PlaceText(true);
   UE_LOG(LogCarla, Log, TEXT("SimDrive calib: configurations page (%d saved, in use '%s')"),
       ProfileNames.Num(), *FSimDriveCalibration::ActiveProfile());
+}
+
+void ASimDriveCalibrator::BeginSim(ASimDriveDriverView &InView, ASimDriveSimMenu &InSim)
+{
+  View = &InView;
+  AttachToActor(&InView, FAttachmentTransformRules::SnapToTargetNotIncludingScale);
+  bSimPage = true;
+  Sim = &InSim;
+  ShowScreenMenuIfNoHeadset();
+  PlaceText(true);
+}
+
+void ASimDriveCalibrator::ShowScreenMenuIfNoHeadset()
+{
+  if (ScreenMenu != nullptr || (GEngine != nullptr && GEngine->IsStereoscopic3D()))
+  {
+    return;
+  }
+  if (APlayerController *Player = GetWorld()->GetFirstPlayerController())
+  {
+    if (USimDriveCalibMenu *Flat = CreateWidget<USimDriveCalibMenu>(Player, USimDriveCalibMenu::StaticClass()))
+    {
+      Flat->AddToViewport(10);
+      Flat->SetPositionInViewport(FVector2D(20.0, 60.0));
+      Flat->SetDesiredSizeInViewport(FVector2D(640.0, 820.0));
+      ScreenMenu = Flat;
+    }
+  }
+}
+
+void ASimDriveCalibrator::TickSimPage()
+{
+  PlaceText(false);
+  Text->SetText(FText::FromString(TEXT("SIMDRIVE · SIMULACIÓN\nMenú en el mando izquierdo  ·  B para salir")));
+  MenuInput();
+  if (Pressed({TEXT("OculusTouch_Right_B_Click"), TEXT("OculusTouch_Left_Y_Click"), TEXT("Escape"), TEXT("BackSpace")}))
+  {
+    bLeft = true;  // B: out of the menu
+  }
+  UpdateMenu();
+  TipDot->SetVisibility(false);
+  for (UStaticMeshComponent *Axis : TipAxes)
+  {
+    Axis->SetVisibility(false);
+  }
+  Beam->SetVisibility(false);
+  PlaceMenu();
+  UpdateMenuLayer();
+  const float Brightness = CVarMenuBrightness.GetValueOnGameThread();
+  Menu->SetTintColorAndOpacity(FLinearColor(Brightness, Brightness, Brightness, 1.0f));
 }
 
 void ASimDriveCalibrator::RefreshProfiles()
@@ -641,6 +692,13 @@ void ASimDriveCalibrator::UpdateMenuWidget(USimDriveCalibMenu &Widget)
     Widget.OnActivate = [Self](int32 Row, int32 Action) { if (Self.IsValid()) { Self->OnMenu(Row, Action); } };
   }
   TArray<USimDriveCalibMenu::FRow> Rows;
+  if (bSimPage)
+  {
+    const ASimDriveSimMenu *S = Sim.Get();
+    Widget.SetPage(TEXT("SIMDRIVE · Simulación"), S != nullptr ? S->Rows() : Rows, S != nullptr ? S->GetStatus() : FString(),
+        TEXT("Joystick izq. ↑↓ elegir · ←→ cambiar el valor\nGatillo izq. o X: aplicar · B: salir"));
+    return;
+  }
   if (bProfilesPage)
   {
     // saved configurations (use / edit / delete), new, leave
@@ -725,6 +783,15 @@ void ASimDriveCalibrator::UpdateMenuWidget(USimDriveCalibMenu &Widget)
 
 void ASimDriveCalibrator::OnMenu(int32 Row, int32 Action)
 {
+  if (bSimPage)
+  {
+    ASimDriveSimMenu *S = Sim.Get();
+    if (S == nullptr || !S->OnMenu(Row))
+    {
+      bLeft = true;  // "Cerrar"
+    }
+    return;
+  }
   if (bProfilesPage)
   {
     const int32 N = ProfileNames.Num();
@@ -777,6 +844,14 @@ void ASimDriveCalibrator::OnMenu(int32 Row, int32 Action)
 
 void ASimDriveCalibrator::OnMenuSide(int32 Row, int32 Delta)
 {
+  if (bSimPage)
+  {
+    if (ASimDriveSimMenu *S = Sim.Get())
+    {
+      S->OnSide(Row, Delta);
+    }
+    return;
+  }
   const int32 N = Steps.Num();
   if (!bProfilesPage && Row >= N && Row < N + 3)
   {
@@ -1128,6 +1203,10 @@ void ASimDriveCalibrator::TickProfilesPage()
 {
   PlaceText(false);
   MenuInput();
+  if (Pressed({TEXT("OculusTouch_Right_B_Click"), TEXT("OculusTouch_Left_Y_Click"), TEXT("Escape")}))
+  {
+    bLeft = true;  // B: out of the menu (the configuration in use stays)
+  }
   Text->SetText(FText::FromString(TEXT("SIMDRIVE · CONFIGURACIONES DE CABINA\n")
       TEXT("Usa, edita o borra una configuración, o crea una nueva (menú del mando izquierdo)")));
   UpdateMenu();
@@ -1199,11 +1278,16 @@ void ASimDriveCalibrator::PlaceText(bool bForce)
 void ASimDriveCalibrator::Tick(float DeltaSeconds)
 {
   Super::Tick(DeltaSeconds);
-  if (!View.IsValid() || (Steps.Num() == 0 && !bProfilesPage) || bFinished)
+  if (!View.IsValid() || (Steps.Num() == 0 && !bProfilesPage && !bSimPage) || bFinished)
   {
     return;
   }
   UpdateAim(DeltaSeconds);
+  if (bSimPage)
+  {
+    TickSimPage();
+    return;
+  }
   if (bProfilesPage)
   {
     TickProfilesPage();
@@ -1244,11 +1328,35 @@ void ASimDriveCalibrator::Tick(float DeltaSeconds)
     Pointer->ReleasePointerKey(EKeys::LeftMouseButton);
     bMenuPress = false;
   }
-  if (Pressed({TEXT("OculusTouch_Right_B_Click"), TEXT("BackSpace")}) && Points.Num() > 0)
+  if (Pressed({TEXT("OculusTouch_Right_B_Click"), TEXT("BackSpace")}))
   {
-    Points.Pop();
-    Message = TEXT("Punto deshecho");
-    UpdateMarkers();
+    if (Points.Num() > 0)
+    {
+      Points.Pop();
+      Message = TEXT("Punto deshecho");
+      UpdateMarkers();
+    }
+    else if (Steps.Num() == 1 && Steps[0].Kind == EStep::Realign)
+    {
+      bLeft = true;  // F9 re-alignment: B with no marks touched leaves
+    }
+    else
+    {
+      // B with no points: back to the configurations, the one in use on screen again
+      Steps.Reset();
+      Points.Reset();
+      UpdateMarkers();
+      bProfilesPage = true;
+      bEyeFromHead = false;
+      NewProfileName.Reset();
+      RefreshProfiles();
+      if (ProfileNames.IsValidIndex(ProfileInUse))
+      {
+        UseProfile(ProfileInUse);
+      }
+      Message = TEXT("Calibración sin guardar");
+      return;
+    }
   }
   if (Pressed({TEXT("OculusTouch_Right_A_Click")}))
   {
