@@ -39,6 +39,14 @@ public:
   };
   void SetAnchors(const TArray<FAnchorLine> &Lines);
 
+  /// Joystick navigation (Meta anchors sample style): entries are the steps, then margin -, margin +,
+  /// finish step and leave. Activate runs an entry (also what a ray click does).
+  int32 NumEntries() const;
+  void MoveHighlight(int32 Delta);
+  void HighlightFinish();
+  void ActivateHighlight() { Activate(Highlight); }
+  void Activate(int32 Entry);
+
   TFunction<void(int32 Step)> OnStep;
   TFunction<void(double DeltaCm)> OnMargin;
   TFunction<void()> OnFinishStep;
@@ -56,6 +64,7 @@ private:
   TArray<FItem> Items;
   int32 Active = 0;
   FString StatusLine;
+  int32 Highlight = 0;
   TSharedPtr<class SVerticalBox> StepBox;
   TArray<FAnchorLine> Anchors;
   TSharedPtr<class SVerticalBox> AnchorBox;

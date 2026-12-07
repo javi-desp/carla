@@ -69,6 +69,12 @@ namespace
       TEXT("0..1: paint the passthrough area with a debug colour to check the mask on a monitor."),
       ECVF_Default);
 
+  TAutoConsoleVariable<int32> CVarInvertAlpha(
+      TEXT("simdrive.Cabin.InvertAlpha"), 1,
+      TEXT("1: the mask writes 1 - opening as alpha (Meta runtime over Link: simulation in the openings, ")
+      TEXT("real cabin elsewhere). 0: direct alpha, if a runtime shows it the other way round."),
+      ECVF_Default);
+
   TAutoConsoleVariable<int32> CVarShowOpenings(
       TEXT("simdrive.Cabin.ShowOpenings"), 0,
       TEXT("1: also draw the cabin opening polygons in the image (to check their placement)."),
@@ -495,6 +501,7 @@ void USimDriveDriverViewSubsystem::UpdateCabinDebug()
   if (MaskMaterial != nullptr)
   {
     MaskMaterial->SetScalarParameterValue(TEXT("DebugAmount"), CVarCabinDebug.GetValueOnGameThread());
+    MaskMaterial->SetScalarParameterValue(TEXT("InvertAlpha"), CVarInvertAlpha.GetValueOnGameThread() != 0 ? 1.0f : 0.0f);
   }
 }
 

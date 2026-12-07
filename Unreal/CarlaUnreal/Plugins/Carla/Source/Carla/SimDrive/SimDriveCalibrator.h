@@ -79,6 +79,10 @@ public:
   UPROPERTY(VisibleAnywhere)
   TObjectPtr<UWidgetInteractionComponent> Pointer;
 
+  /// Right controller's aim pose (tracking space), driven by UpdateAim.
+  UPROPERTY(VisibleAnywhere)
+  TObjectPtr<USceneComponent> RightAim;
+
   /// Visible ray from the right controller (the pointer's debug line is hidden by the passthrough mask).
   UPROPERTY(VisibleAnywhere)
   TObjectPtr<UStaticMeshComponent> Beam;
@@ -86,6 +90,17 @@ public:
 private:
 
   void UpdateBeam();
+  void UpdateAim(float DeltaSeconds);
+  void UpdateTipAxes();
+  void PlaceMenu();
+  void UpdateMenuLayer();
+  UPROPERTY()
+  TObjectPtr<class UStereoLayerComponent> MenuLayer;
+  UPROPERTY()
+  TArray<TObjectPtr<UStaticMeshComponent>> TipAxes;
+  bool bAimTracked = false;
+  float AimLogClock = 0.0f;
+  FString AimSource;
 
   enum class EStep : uint8 { Window, Eye, Marks, Save, Realign };
 

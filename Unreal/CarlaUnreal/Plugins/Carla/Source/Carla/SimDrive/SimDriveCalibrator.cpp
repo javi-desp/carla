@@ -13,6 +13,7 @@
 #include <util/ue-header-guard-begin.h>
 #include "Camera/CameraComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/StereoLayerComponent.h"
 #include "Components/TextRenderComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
@@ -20,11 +21,14 @@
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
 #include "InputCoreTypes.h"
+#include "HeadMountedDisplayTypes.h"
+#include "IXRTrackingSystem.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "UObject/ConstructorHelpers.h"
 #include "Components/WidgetComponent.h"
 #include "Components/WidgetInteractionComponent.h"
+#include "Engine/TextureRenderTarget2D.h"
 #include "MotionControllerComponent.h"
 #include <util/ue-header-guard-end.h>
 
@@ -38,6 +42,19 @@ namespace
       TEXT("simdrive.Calib.MenuBrightness"), 60.0f,
       TEXT("Brightness of the 3D calibration menu: the panel goes through the scene's exposure, which in daylight ")
       TEXT("makes an unlit panel dark (1 = as drawn)."));
+
+  TAutoConsoleVariable<int32> CVarMenuOnController(
+      TEXT("simdrive.Calib.MenuOnController"), 1,
+      TEXT("1: the calibration menu goes with the right controller (joystick + A). 0: beside the instructions."));
+
+  TAutoConsoleVariable<int32> CVarMenuLayer(
+      TEXT("simdrive.Calib.MenuLayer"), 1,
+      TEXT("1: in the headset the menu is a stereo layer composited by the runtime (sharp, its own ")
+      TEXT("brightness, not touched by the exposure or the passthrough mask). 0: the 3D widget."));
+
+  TAutoConsoleVariable<int32> CVarMenuLayerFlip(
+      TEXT("simdrive.Calib.MenuLayerFlip"), 1,
+      TEXT("1: turn the stereo-layer quad 180 degrees to face the driver (0 if the menu shows mirrored or from behind)."));
 
   TAutoConsoleVariable<int32> CVarMenuOnScreen(
       TEXT("simdrive.Calib.MenuOnScreen"), 0,
@@ -79,6 +96,11 @@ ASimDriveCalibrator::ASimDriveCalibrator(const FObjectInitializer &ObjectInitial
   LeftHand = CreateDefaultSubobject<UMotionControllerComponent>(TEXT("LeftHand"));
   LeftHand->SetupAttachment(RootComponent);
   LeftHand->SetTrackingMotionSource(FName(TEXT("LeftAim")));
+  // the right controller's aim, set every frame from the XR system (UpdateAim): over Link the
+  // motion-controller component reported "not tracked", so the ray stayed hidden and points fell back
+  // to 60 cm in front of the head whatever the hand did (12/7)
+  RightAim = CreateDefaultSubobject<USceneComponent>(TEXT("RightAim"));
+  RightAim->SetupAttachment(RootComponent);
   Text = CreateDefaultSubobject<UTextRenderComponent>(TEXT("Instructions"));
   Text->SetupAttachment(RootComponent);
   Text->SetHorizontalAlignment(EHTA_Center);
@@ -97,13 +119,25 @@ ASimDriveCalibrator::ASimDriveCalibrator(const FObjectInitializer &ObjectInitial
   // the real room show through the text (seen on the Quest over Link, 12/7)
   Menu->SetBlendMode(EWidgetBlendMode::Opaque);
   Menu->SetWidgetClass(USimDriveCalibMenu::StaticClass());
+  Menu->SetTickWhenOffscreen(true);  // keep drawing the render target while only the stereo layer shows it
   Menu->SetTwoSided(false);
   Menu->SetRenderCustomDepth(true);  // visible through the mixed-reality mask (stencil 1)
   Menu->SetCustomDepthStencilValue(1);
   Menu->SetCastShadow(false);
   Menu->SetCollisionEnabled(ECollisionEnabled::QueryOnly);  // the ray traces against it
+  // the menu as the headset sees it: the widget's render target on a runtime quad layer, in
+  // tracking space (the calibrator hangs from the tracking origin)
+  MenuLayer = CreateDefaultSubobject<UStereoLayerComponent>(TEXT("MenuLayer"));
+  MenuLayer->SetupAttachment(RootComponent);
+  MenuLayer->bLiveTexture = true;
+  MenuLayer->SetPriority(10);
+  MenuLayer->SetVisibility(false);
+  if (FProperty *Type = UStereoLayerComponent::StaticClass()->FindPropertyByName(TEXT("StereoLayerType")))
+  {
+    *Type->ContainerPtrToValuePtr<uint8>(MenuLayer) = static_cast<uint8>(SLT_TrackerLocked);
+  }
   Pointer = CreateDefaultSubobject<UWidgetInteractionComponent>(TEXT("Pointer"));
-  Pointer->SetupAttachment(RightHand);
+  Pointer->SetupAttachment(RightAim);
   Pointer->InteractionDistance = 300.0f;
   Pointer->bShowDebug = false;  // debug lines do not pass the passthrough mask: the Beam mesh draws the ray
   static ConstructorHelpers::FObjectFinder<UStaticMesh> Sphere(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
@@ -112,9 +146,20 @@ ASimDriveCalibrator::ASimDriveCalibrator(const FObjectInitializer &ObjectInitial
   static ConstructorHelpers::FObjectFinder<UStaticMesh> Cylinder(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
   static ConstructorHelpers::FObjectFinder<UMaterialInterface> Emissive(TEXT("/Engine/EngineMaterials/EmissiveMeshMaterial.EmissiveMeshMaterial"));
   Beam = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Beam"));
-  Beam->SetupAttachment(RightHand);
+  Beam->SetupAttachment(RightAim);
   Beam->SetStaticMesh(Cylinder.Object);
   EmissiveMaterial = Emissive.Object;
+  // three axes at the controller tip (red forward, green right, blue up), like Meta's anchors sample:
+  // where the next point goes and how the controller is turned
+  const TCHAR *AxisNames[] = {TEXT("TipAxisX"), TEXT("TipAxisY"), TEXT("TipAxisZ")};
+  for (int32 A = 0; A < 3; ++A)
+  {
+    UStaticMeshComponent *Axis = CreateDefaultSubobject<UStaticMeshComponent>(AxisNames[A]);
+    Axis->SetupAttachment(RightAim);
+    Axis->SetStaticMesh(Cylinder.Object);
+    ShowThroughMask(Axis);
+    TipAxes.Add(Axis);
+  }
   Beam->SetRelativeRotation(FRotator(-90.0, 0.0, 0.0));
   ShowThroughMask(Beam);
 }
@@ -242,10 +287,10 @@ FVector ASimDriveCalibrator::HeadPosition() const
 FVector ASimDriveCalibrator::PointerTip() const
 {
   const bool bHmd = GEngine != nullptr && GEngine->IsStereoscopic3D();
-  if (bHmd && RightHand->IsTracked())
+  if (bHmd && bAimTracked)
   {
-    // RightHand's relative transform is its pose in tracking space (it hangs from the origin)
-    return RightHand->GetRelativeTransform().TransformPosition(
+    // RightAim's relative transform is the controller's aim pose in tracking space
+    return RightAim->GetRelativeTransform().TransformPosition(
         ParseVector(CVarCalibTip.GetValueOnGameThread(), FVector(4, 0, 0)));
   }
   // monitor: 60 cm in front of the view (to try the flow without a headset)
@@ -455,7 +500,7 @@ void ASimDriveCalibrator::EndPlay(const EEndPlayReason::Type Reason)
 
 bool ASimDriveCalibrator::PointingAtMenu() const
 {
-  return Pointer != nullptr && RightHand->IsTracked() && Pointer->IsOverInteractableWidget();
+  return Pointer != nullptr && bAimTracked && Pointer->IsOverInteractableWidget();
 }
 
 void ASimDriveCalibrator::UpdateMenu()
@@ -523,6 +568,10 @@ void ASimDriveCalibrator::GoTo(int32 Index)
 {
   Current = FMath::Clamp(Index, 0, Steps.Num() - 1);
   Points.Reset();
+  if (USimDriveCalibMenu *W = Menu != nullptr ? Cast<USimDriveCalibMenu>(Menu->GetUserWidgetObject()) : nullptr)
+  {
+    W->HighlightFinish();
+  }
   UpdateMarkers();
 }
 
@@ -541,9 +590,122 @@ void ASimDriveCalibrator::Preview()
   }
 }
 
+void ASimDriveCalibrator::UpdateAim(float DeltaSeconds)
+{
+  // the aim pose straight from the XR system, in tracking space (cm): the calibrator hangs from the
+  // tracking origin, so it is RightAim's relative transform. Falls back to the grip pose, then to
+  // the motion-controller component.
+  bool bTracked = false;
+  FTransform Pose;
+  FString Source = TEXT("none");
+  if (GEngine != nullptr && GEngine->XRSystem.IsValid() && GEngine->IsStereoscopic3D())
+  {
+    for (const EXRControllerPoseType Type : {EXRControllerPoseType::Aim, EXRControllerPoseType::Grip})
+    {
+      FXRMotionControllerState State;
+      GEngine->XRSystem->GetMotionControllerState(this, EXRSpaceType::XRTrackingSpace, EControllerHand::Right, Type, State);
+      if (State.bValid && State.TrackingStatus != ETrackingStatus::NotTracked)
+      {
+        Pose = FTransform(State.ControllerRotation, State.ControllerLocation);
+        bTracked = true;
+        Source = Type == EXRControllerPoseType::Aim ? TEXT("aim") : TEXT("grip");
+        break;
+      }
+    }
+    if (!bTracked && RightHand->IsTracked())
+    {
+      Pose = RightHand->GetRelativeTransform();
+      bTracked = true;
+      Source = TEXT("component");
+    }
+  }
+  bAimTracked = bTracked;
+  if (bTracked)
+  {
+    RightAim->SetRelativeTransform(Pose);
+  }
+  AimLogClock -= DeltaSeconds;
+  if (AimLogClock <= 0.0f || Source != AimSource)
+  {
+    AimLogClock = 5.0f;
+    AimSource = Source;
+    UE_LOG(LogCarla, Log, TEXT("SimDrive calib: right controller %s (%s), component tracked %d, head %s"),
+        *Pose.GetLocation().ToString(), *Source, RightHand->IsTracked() ? 1 : 0, *HeadPosition().ToString());
+  }
+}
+
+void ASimDriveCalibrator::UpdateTipAxes()
+{
+  static const FLinearColor Colours[] = {FLinearColor(1.0f, 0.15f, 0.15f), FLinearColor(0.2f, 1.0f, 0.25f), FLinearColor(0.25f, 0.45f, 1.0f)};
+  // cylinder is 100 cm along Z: turn each one onto its axis, 4 cm long, 0.3 cm thick, from the tip
+  static const FRotator Turns[] = {FRotator(-90.0, 0.0, 0.0), FRotator(0.0, 0.0, 90.0), FRotator::ZeroRotator};
+  static const FVector Dirs[] = {FVector::ForwardVector, FVector::RightVector, FVector::UpVector};
+  const FVector Tip = ParseVector(CVarCalibTip.GetValueOnGameThread(), FVector(4, 0, 0));
+  constexpr double Length = 4.0;
+  for (int32 A = 0; A < TipAxes.Num(); ++A)
+  {
+    TipAxes[A]->SetVisibility(bAimTracked);
+    TipAxes[A]->SetRelativeRotation(Turns[A]);
+    TipAxes[A]->SetRelativeLocation(Tip + Dirs[A] * (Length * 0.5));
+    TipAxes[A]->SetRelativeScale3D(FVector(0.003, 0.003, Length / 100.0));
+    Tint(TipAxes[A], EmissiveMaterial, Colours[A], CVarMenuBrightness.GetValueOnGameThread());
+  }
+}
+
+void ASimDriveCalibrator::PlaceMenu()
+{
+  // like Meta's anchors sample, the menu goes with the right controller: 14 cm above it, turned to
+  // the eyes. Without a tracked controller it stays beside the floating instructions.
+  const ASimDriveDriverView *V = View.Get();
+  if (!bAimTracked || V == nullptr || CVarMenuOnController.GetValueOnGameThread() == 0)
+  {
+    if (Menu->GetAttachParent() != Text)
+    {
+      Menu->AttachToComponent(Text, FAttachmentTransformRules::KeepRelativeTransform);
+      Menu->SetRelativeLocation(FVector(0.0, 36.0, -4.0));
+      Menu->SetRelativeRotation(FRotator::ZeroRotator);
+      Menu->SetRelativeScale3D(FVector(0.05));
+    }
+    return;
+  }
+  if (Menu->GetAttachParent() != RootComponent)
+  {
+    Menu->AttachToComponent(RootComponent, FAttachmentTransformRules::KeepRelativeTransform);
+    Menu->SetRelativeScale3D(FVector(0.03));  // 640 px -> 19 cm wide
+  }
+  const FVector Hand = RightAim->GetRelativeLocation();
+  const FVector Where = Hand + FVector(0.0, 0.0, 14.0);
+  const FVector ToHead = V->Camera->GetRelativeLocation() - Where;
+  Menu->SetRelativeLocation(Where);
+  Menu->SetRelativeRotation(ToHead.IsNearlyZero() ? FRotator::ZeroRotator : ToHead.Rotation());
+}
+
+void ASimDriveCalibrator::UpdateMenuLayer()
+{
+  UTextureRenderTarget2D *Target = Menu->GetRenderTarget();
+  const bool bLayer = GEngine != nullptr && GEngine->IsStereoscopic3D() && CVarMenuLayer.GetValueOnGameThread() != 0
+      && Target != nullptr;
+  // the 3D widget keeps its collision for the ray; it is just not drawn while the layer shows it
+  Menu->SetRenderInMainPass(!bLayer);
+  MenuLayer->SetVisibility(bLayer);
+  if (!bLayer)
+  {
+    return;
+  }
+  if (MenuLayer->GetTexture() != Target)
+  {
+    MenuLayer->SetTexture(Target);
+  }
+  const FTransform InTracking = Menu->GetComponentTransform().GetRelativeTransform(RootComponent->GetComponentTransform());
+  const FVector2D Draw = Menu->GetDrawSize();
+  MenuLayer->SetQuadSize(FVector2D(Draw.X * InTracking.GetScale3D().Y, Draw.Y * InTracking.GetScale3D().Z));
+  const FTransform Flip(CVarMenuLayerFlip.GetValueOnGameThread() != 0 ? FRotator(0.0, 180.0, 0.0) : FRotator::ZeroRotator);
+  MenuLayer->SetRelativeTransform(Flip * FTransform(InTracking.GetRotation(), InTracking.GetLocation()));
+}
+
 void ASimDriveCalibrator::UpdateBeam()
 {
-  const bool bTracked = RightHand->IsTracked();
+  const bool bTracked = bAimTracked;
   Beam->SetVisibility(bTracked);
   if (!bTracked)
   {
@@ -690,6 +852,7 @@ void ASimDriveCalibrator::Tick(float DeltaSeconds)
   {
     return;
   }
+  UpdateAim(DeltaSeconds);
   if (bEyeFromHead && GEngine != nullptr && GEngine->IsStereoscopic3D() && !HeadPosition().IsNearlyZero())
   {
     // VR just came on: wait a few tracked frames, then the head is the reference eye (until the
@@ -731,9 +894,18 @@ void ASimDriveCalibrator::Tick(float DeltaSeconds)
     Message = TEXT("Punto deshecho");
     UpdateMarkers();
   }
+  USimDriveCalibMenu *MenuWidget = Cast<USimDriveCalibMenu>(Menu->GetUserWidgetObject());
   if (Pressed({TEXT("OculusTouch_Right_A_Click"), TEXT("Enter")}))
   {
-    Finish();
+    // A runs the highlighted menu entry ("Terminar paso" unless the joystick moved)
+    if (MenuWidget != nullptr) { MenuWidget->ActivateHighlight(); } else { Finish(); }
+  }
+  const int32 Move = Pressed({TEXT("OculusTouch_Right_Thumbstick_Up"), TEXT("Up")}) ? -1
+      : Pressed({TEXT("OculusTouch_Right_Thumbstick_Down"), TEXT("Down")}) ? 1 : 0;
+  if (Move != 0 && MenuWidget != nullptr)
+  {
+    MenuWidget->MoveHighlight(Move);
+    if (ScreenMenu != nullptr) { ScreenMenu->MoveHighlight(Move); }
   }
   if (Pressed({TEXT("OculusTouch_Left_X_Click"), TEXT("PageDown")}))
   {
@@ -745,8 +917,9 @@ void ASimDriveCalibrator::Tick(float DeltaSeconds)
     GoTo(Current - 1);
     Message.Reset();
   }
-  const double Step = Pressed({TEXT("OculusTouch_Right_Thumbstick_Up"), TEXT("Add"), TEXT("Equals")}) ? 0.5
-      : Pressed({TEXT("OculusTouch_Right_Thumbstick_Down"), TEXT("Subtract"), TEXT("Hyphen")}) ? -0.5 : 0.0;
+  // margin: joystick right / left (up / down now moves through the menu)
+  const double Step = Pressed({TEXT("OculusTouch_Right_Thumbstick_Right"), TEXT("Add"), TEXT("Equals")}) ? 0.5
+      : Pressed({TEXT("OculusTouch_Right_Thumbstick_Left"), TEXT("Subtract"), TEXT("Hyphen")}) ? -0.5 : 0.0;
   if (Step != 0.0)
   {
     Calib.MarginCm = FMath::Clamp(Calib.MarginCm + Step, -3.0, 6.0);
@@ -755,6 +928,9 @@ void ASimDriveCalibrator::Tick(float DeltaSeconds)
   UpdateText();
   UpdateMenu();
   UpdateBeam();
+  UpdateTipAxes();
+  PlaceMenu();
+  UpdateMenuLayer();
   TurnLabels();
   const float Brightness = CVarMenuBrightness.GetValueOnGameThread();
   Menu->SetTintColorAndOpacity(FLinearColor(Brightness, Brightness, Brightness, 1.0f));

@@ -26,12 +26,20 @@ namespace
     return FCoreStyle::GetDefaultFontStyle("Regular", Size);
   }
 
-  TSharedRef<SWidget> MenuButton(const FText &Label, const FLinearColor &Colour, TFunction<void()> Click)
+  const FLinearColor ButtonIdle(0.12f, 0.14f, 0.18f, 1.0f);
+  const FLinearColor ButtonHighlight(0.22f, 0.36f, 0.55f, 1.0f);
+
+  /// IsHighlighted: the entry the joystick is on (lit like the sample's selected menu item).
+  TSharedRef<SWidget> MenuButton(const FText &Label, const FLinearColor &Colour, TFunction<void()> Click,
+      TFunction<bool()> IsHighlighted)
   {
-    return SNew(SBox).Padding(FMargin(4.0f)).HeightOverride(56.0f)
+    return SNew(SBox).Padding(FMargin(3.0f)).HeightOverride(48.0f)
       [
         SNew(SButton)
-          .ButtonColorAndOpacity(FLinearColor(0.12f, 0.14f, 0.18f, 1.0f))
+          .ButtonColorAndOpacity_Lambda([IsHighlighted]()
+          {
+            return FSlateColor(IsHighlighted && IsHighlighted() ? ButtonHighlight : ButtonIdle);
+          })
           .HAlign(HAlign_Center).VAlign(VAlign_Center)
           .OnClicked_Lambda([Click]() { if (Click) { Click(); } return FReply::Handled(); })
           [
@@ -58,22 +66,22 @@ TSharedRef<SWidget> USimDriveCalibMenu::RebuildWidget()
         [
           SAssignNew(StepBox, SVerticalBox)
         ]
-      + SVerticalBox::Slot().AutoHeight().Padding(0, 8, 0, 0)
+      + SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)
         [
           SNew(SHorizontalBox)
           + SHorizontalBox::Slot().FillWidth(1.0f)
-            [ MenuButton(FText::FromString(TEXT("Margen −")), FLinearColor::White, [this]() { if (OnMargin) { OnMargin(-0.5); } }) ]
+            [ MenuButton(FText::FromString(TEXT("Margen −")), FLinearColor::White, [this]() { Activate(Items.Num() + 0); },
+                [this]() { return Highlight == Items.Num() + 0; }) ]
           + SHorizontalBox::Slot().FillWidth(1.0f)
-            [ MenuButton(FText::FromString(TEXT("Margen +")), FLinearColor::White, [this]() { if (OnMargin) { OnMargin(0.5); } }) ]
+            [ MenuButton(FText::FromString(TEXT("Margen +")), FLinearColor::White, [this]() { Activate(Items.Num() + 1); },
+                [this]() { return Highlight == Items.Num() + 1; }) ]
         ]
       + SVerticalBox::Slot().AutoHeight()
-        [
-          SNew(SHorizontalBox)
-          + SHorizontalBox::Slot().FillWidth(1.0f)
-            [ MenuButton(FText::FromString(TEXT("Terminar paso (A)")), Accent, [this]() { if (OnFinishStep) { OnFinishStep(); } }) ]
-          + SHorizontalBox::Slot().FillWidth(1.0f)
-            [ MenuButton(FText::FromString(TEXT("Salir sin guardar")), FLinearColor(1.0f, 0.5f, 0.45f), [this]() { if (OnLeave) { OnLeave(); } }) ]
-        ]
+        [ MenuButton(FText::FromString(TEXT("Terminar paso")), Accent, [this]() { Activate(Items.Num() + 2); },
+            [this]() { return Highlight == Items.Num() + 2; }) ]
+      + SVerticalBox::Slot().AutoHeight()
+        [ MenuButton(FText::FromString(TEXT("Salir sin guardar")), FLinearColor(1.0f, 0.5f, 0.45f), [this]() { Activate(Items.Num() + 3); },
+            [this]() { return Highlight == Items.Num() + 3; }) ]
       + SVerticalBox::Slot().AutoHeight().Padding(0, 8, 0, 0)
         [
           SNew(SHorizontalBox)
@@ -86,6 +94,18 @@ TSharedRef<SWidget> USimDriveCalibMenu::RebuildWidget()
           + SHorizontalBox::Slot().AutoWidth().HAlign(HAlign_Right).VAlign(VAlign_Bottom).Padding(12, 0, 0, 0)
             [
               SAssignNew(AnchorBox, SVerticalBox)
+            ]
+        ]
+      // footer like Meta's anchors sample: how to drive the menu
+      + SVerticalBox::Slot().AutoHeight().Padding(0, 8, 0, 0)
+        [
+          SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
+            .BorderBackgroundColor(FLinearColor(0.2f, 0.22f, 0.26f, 1.0f)).Padding(FMargin(8.0f, 6.0f))
+            .HAlign(HAlign_Center)
+            [
+              SNew(STextBlock).Justification(ETextJustify::Center).Font(Font(15))
+                .ColorAndOpacity(FLinearColor(0.9f, 0.9f, 0.9f))
+                .Text(FText::FromString(TEXT("Joystick ↑↓: elegir · A: aceptar\nGatillo: punto en la punta · B: deshacer")))
             ]
         ]
     ];
@@ -108,6 +128,33 @@ void USimDriveCalibMenu::SetState(const TArray<FItem> &Steps, int32 Current, con
   {
     Rebuild();
   }
+}
+
+int32 USimDriveCalibMenu::NumEntries() const
+{
+  return Items.Num() + 4;  // steps, margin -, margin +, finish step, leave
+}
+
+void USimDriveCalibMenu::MoveHighlight(int32 Delta)
+{
+  const int32 N = NumEntries();
+  Highlight = ((Highlight + Delta) % N + N) % N;
+}
+
+void USimDriveCalibMenu::HighlightFinish()
+{
+  Highlight = Items.Num() + 2;
+}
+
+void USimDriveCalibMenu::Activate(int32 Entry)
+{
+  Highlight = Entry;
+  const int32 N = Items.Num();
+  if (Entry < N) { if (OnStep) { OnStep(Entry); } }
+  else if (Entry == N + 0) { if (OnMargin) { OnMargin(-0.5); } }
+  else if (Entry == N + 1) { if (OnMargin) { OnMargin(0.5); } }
+  else if (Entry == N + 2) { if (OnFinishStep) { OnFinishStep(); } }
+  else if (Entry == N + 3) { if (OnLeave) { OnLeave(); } }
 }
 
 void USimDriveCalibMenu::SetAnchors(const TArray<FAnchorLine> &Lines)
@@ -159,7 +206,8 @@ void USimDriveCalibMenu::Rebuild()
     const FLinearColor Colour = I == Active ? Accent : (Items[I].bDone ? Done : FLinearColor::White);
     Row->AddSlot().FillWidth(1.0f)
       [
-        MenuButton(FText::FromString(Mark + Items[I].Label), Colour, [this, I]() { if (OnStep) { OnStep(I); } })
+        MenuButton(FText::FromString(Mark + Items[I].Label), Colour, [this, I]() { Activate(I); },
+            [this, I]() { return Highlight == I; })
       ];
   }
   if (Items.Num() % 2 == 1 && Row.IsValid())
