@@ -11,6 +11,9 @@
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "Camera/PlayerCameraManager.h"
+#include "GameFramework/PlayerController.h"
+#include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTime.h"
 #include "IXRTrackingSystem.h"
 #if WITH_SIMDRIVE_ANCHORS
@@ -186,6 +189,79 @@ void SimDriveAnchor::Locate(const FString &Uuid, FDone Done)
         TEXT("anchor query refused (%d): spatial anchors not available in this runtime"), static_cast<int32>(Result)));
   }
 }
+
+namespace
+{
+  /// simdrive.Anchor.Test: creates an anchor 80 cm in front of the view, saves it, loads it again by
+  /// its UUID and compares the poses (log lines "SimDrive anchor test"). Needs a headset session
+  /// (real or the Meta XR Simulator); checks that the runtime offers persistent spatial anchors.
+  void RunAnchorTest()
+  {
+    UWorld *World = nullptr;
+    for (const FWorldContext &Context : GEngine->GetWorldContexts())
+    {
+      if (Context.WorldType == EWorldType::Game || Context.WorldType == EWorldType::PIE)
+      {
+        World = Context.World();
+      }
+    }
+    APlayerController *Player = World != nullptr ? World->GetFirstPlayerController() : nullptr;
+    if (Player == nullptr || Player->PlayerCameraManager == nullptr)
+    {
+      UE_LOG(LogCarla, Warning, TEXT("SimDrive anchor test: no game world or player camera"));
+      return;
+    }
+    const FVector Eye = Player->PlayerCameraManager->GetCameraLocation();
+    const FRotator Look = Player->PlayerCameraManager->GetCameraRotation();
+    const FTransform WorldPose(FRotator(0.0, Look.Yaw, 0.0), Eye + FRotator(0.0, Look.Yaw, 0.0).Vector() * 80.0);
+    UE_LOG(LogCarla, Log, TEXT("SimDrive anchor test: available=%d, creating at %s"), SimDriveAnchor::IsAvailable(), *WorldPose.GetLocation().ToString());
+    const double T0 = FPlatformTime::Seconds();
+    SimDriveAnchor::CreateAndSave(*World, WorldPose,
+        [T0](bool bOk, const FString &Uuid, const FTransform &Saved, const FString &Why)
+        {
+          UE_LOG(LogCarla, Log, TEXT("SimDrive anchor test: create+save %s in %.1f s: uuid %s, tracking pose %s %s"),
+              bOk ? TEXT("OK") : TEXT("FAILED"), FPlatformTime::Seconds() - T0, *Uuid, *Saved.GetLocation().ToString(), *Why);
+          if (!bOk)
+          {
+            return;
+          }
+          const double T1 = FPlatformTime::Seconds();
+          SimDriveAnchor::Locate(Uuid, [Saved, T1](bool bFound, const FString &, const FTransform &Now, const FString &Why2)
+          {
+            const FTransform D = SimDriveAnchor::Displacement(Saved, Now);
+            UE_LOG(LogCarla, Log, TEXT("SimDrive anchor test: locate %s in %.1f s: pose %s, %.2f cm / %.2f deg from the saved one %s"),
+                bFound ? TEXT("OK") : TEXT("FAILED"), FPlatformTime::Seconds() - T1, *Now.GetLocation().ToString(),
+                D.GetLocation().Size(), FMath::RadiansToDegrees(D.GetRotation().GetAngle()), *Why2);
+          });
+        });
+  }
+
+  /// Waits (up to 3 min) for the headset session, then runs the test: it can go in -ExecCmds at launch.
+  void StartAnchorTest()
+  {
+    const double Start = FPlatformTime::Seconds();
+    FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Start](float) -> bool
+    {
+      if (SimDriveAnchor::IsAvailable() && FPlatformTime::Seconds() - Start > 20.0)
+      {
+        RunAnchorTest();
+        return false;
+      }
+      if (FPlatformTime::Seconds() - Start > 180.0)
+      {
+        UE_LOG(LogCarla, Warning, TEXT("SimDrive anchor test: no headset session after 3 min"));
+        return false;
+      }
+      return true;
+    }), 1.0f);
+  }
+
+  FAutoConsoleCommand AnchorTestCommand(
+      TEXT("simdrive.Anchor.Test"),
+      TEXT("Creates, saves and re-locates a Meta spatial anchor in front of the view, once a headset session ")
+      TEXT("is running (results in the log)."),
+      FConsoleCommandDelegate::CreateStatic(&StartAnchorTest));
+} // namespace
 
 #else // WITH_SIMDRIVE_ANCHORS
 
