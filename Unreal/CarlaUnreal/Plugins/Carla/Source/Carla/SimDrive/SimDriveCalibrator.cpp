@@ -291,9 +291,9 @@ void ASimDriveCalibrator::ShowScreenMenuIfNoHeadset()
 void ASimDriveCalibrator::TickSimPage()
 {
   PlaceText(false);
-  Text->SetText(FText::FromString(TEXT("SIMDRIVE · SIMULACIÓN\nMenú en el mando izquierdo  ·  B para salir")));
+  Text->SetText(FText::FromString(TEXT("SIMDRIVE · SIMULACIÓN\nMenú en el mando derecho  ·  B para salir")));
   MenuInput();
-  if (Pressed({TEXT("OculusTouch_Right_B_Click"), TEXT("OculusTouch_Left_Y_Click"), TEXT("Escape"), TEXT("BackSpace")}))
+  if (Pressed({TEXT("OculusTouch_Right_B_Click"), TEXT("Escape"), TEXT("BackSpace")}))
   {
     bLeft = true;  // B: out of the menu
   }
@@ -475,7 +475,7 @@ void ASimDriveCalibrator::AddPoint()
   }
   if ((Step.Kind == EStep::Marks || Step.Kind == EStep::Realign) && Points.Num() >= 3)
   {
-    Message = TEXT("Ya hay 3 marcas: A para guardarlas");
+    Message = TEXT("Ya hay 3 marcas: Y para guardarlas");
     return;
   }
   Points.Add(PointerTip());
@@ -696,7 +696,7 @@ void ASimDriveCalibrator::UpdateMenuWidget(USimDriveCalibMenu &Widget)
   {
     const ASimDriveSimMenu *S = Sim.Get();
     Widget.SetPage(TEXT("SIMDRIVE · Simulación"), S != nullptr ? S->Rows() : Rows, S != nullptr ? S->GetStatus() : FString(),
-        TEXT("Joystick izq. ↑↓ elegir · ←→ cambiar el valor\nGatillo izq. o X: aplicar · B: salir"));
+        TEXT("Joystick dcho. ↑↓ elegir · ←→ cambiar el valor\nGatillo dcho. o A: aplicar · B: salir"));
     return;
   }
   if (bProfilesPage)
@@ -720,7 +720,7 @@ void ASimDriveCalibrator::UpdateMenuWidget(USimDriveCalibMenu &Widget)
     Rows.Add(Leave);
     Widget.SetPage(TEXT("SIMDRIVE · Configuraciones de cabina"), Rows,
         Message.IsEmpty() ? FString::Printf(TEXT("%d guardada(s)"), ProfileNames.Num()) : Message,
-        TEXT("Joystick izq. ↑↓ elegir · ←→ Usar / Editar / Borrar") TEXT("\n") TEXT("Gatillo izq. o X: aceptar"));
+        TEXT("Joystick dcho. ↑↓ elegir · ←→ Usar / Editar / Borrar") TEXT("\n") TEXT("Gatillo dcho. o A: aceptar · B: salir"));
     return;
   }
   for (int32 I = 0; I < Steps.Num(); ++I)
@@ -777,8 +777,8 @@ void ASimDriveCalibrator::UpdateMenuWidget(USimDriveCalibMenu &Widget)
   Widget.SetPage(Title, Rows,
       FString::Printf(TEXT("Paso %d/%d · puntos %d%s%s"), Current + 1, Steps.Num(), Points.Num(),
           Message.IsEmpty() ? TEXT("") : TEXT(" · "), *Message),
-      TEXT("Izq.: joystick ↑↓ elegir, ←→ ajustar · gatillo aceptar") TEXT("\n")
-      TEXT("Dcha.: gatillo punto · B deshacer · A terminar paso"));
+      TEXT("Dcha.: joystick ↑↓ elegir, ←→ ajustar · gatillo o A aceptar · B atrás") TEXT("\n")
+      TEXT("Izq.: gatillo punto · X deshacer · Y terminar paso"));
 }
 
 void ASimDriveCalibrator::OnMenu(int32 Row, int32 Action)
@@ -891,12 +891,12 @@ void ASimDriveCalibrator::MenuInput()
     return;
   }
   int32 StepX = 0, StepY = 0;
-  StickSteps(FVector2D(Player->GetInputAnalogKeyState(EKeys::OculusTouch_Left_Thumbstick_X),
-                       Player->GetInputAnalogKeyState(EKeys::OculusTouch_Left_Thumbstick_Y)), LeftStickCentred, StepX, StepY);
-  if (Pressed({TEXT("Up"), TEXT("OculusTouch_Left_Thumbstick_Up")})) { StepY = -1; }
-  if (Pressed({TEXT("Down"), TEXT("OculusTouch_Left_Thumbstick_Down")})) { StepY = 1; }
-  if (Pressed({TEXT("Left"), TEXT("OculusTouch_Left_Thumbstick_Left")})) { StepX = -1; }
-  if (Pressed({TEXT("Right"), TEXT("OculusTouch_Left_Thumbstick_Right")})) { StepX = 1; }
+  StickSteps(FVector2D(Player->GetInputAnalogKeyState(EKeys::OculusTouch_Right_Thumbstick_X),
+                       Player->GetInputAnalogKeyState(EKeys::OculusTouch_Right_Thumbstick_Y)), LeftStickCentred, StepX, StepY);
+  if (Pressed({TEXT("Up"), TEXT("OculusTouch_Right_Thumbstick_Up")})) { StepY = -1; }
+  if (Pressed({TEXT("Down"), TEXT("OculusTouch_Right_Thumbstick_Down")})) { StepY = 1; }
+  if (Pressed({TEXT("Left"), TEXT("OculusTouch_Right_Thumbstick_Left")})) { StepX = -1; }
+  if (Pressed({TEXT("Right"), TEXT("OculusTouch_Right_Thumbstick_Right")})) { StepX = 1; }
   for (USimDriveCalibMenu *W : {MenuWidget, ScreenMenu.Get()})
   {
     if (W == nullptr)
@@ -922,7 +922,7 @@ void ASimDriveCalibrator::MenuInput()
   {
     OnMenuSide(MenuWidget->GetHighlight(), StepX);
   }
-  if (Pressed({TEXT("OculusTouch_Left_Trigger_Click"), TEXT("OculusTouch_Left_X_Click"), TEXT("Enter")}))
+  if (Pressed({TEXT("OculusTouch_Right_Trigger_Click"), TEXT("OculusTouch_Right_A_Click"), TEXT("Enter")}))
   {
     MenuWidget->ActivateHighlight();
   }
@@ -992,7 +992,7 @@ void ASimDriveCalibrator::StickSteps(const FVector2D &Stick, bool &bCentred, int
 void ASimDriveCalibrator::UpdateAim(float DeltaSeconds)
 {
   FTransform LeftPose;
-  bLeftTracked = ControllerPose(this, false, LeftPose);
+  bLeftTracked = ControllerPose(this, true, LeftPose);  // menu hand: the right controller
   if (bLeftTracked)
   {
     LeftAim->SetRelativeTransform(LeftPose);
@@ -1008,7 +1008,7 @@ void ASimDriveCalibrator::UpdateAim(float DeltaSeconds)
     for (const EXRControllerPoseType Type : {EXRControllerPoseType::Aim, EXRControllerPoseType::Grip})
     {
       FXRMotionControllerState State;
-      GEngine->XRSystem->GetMotionControllerState(this, EXRSpaceType::XRTrackingSpace, EControllerHand::Right, Type, State);
+      GEngine->XRSystem->GetMotionControllerState(this, EXRSpaceType::XRTrackingSpace, EControllerHand::Left, Type, State);  // pointer hand
       if (State.bValid && State.TrackingStatus != ETrackingStatus::NotTracked)
       {
         Pose = FTransform(State.ControllerRotation, State.ControllerLocation);
@@ -1203,12 +1203,12 @@ void ASimDriveCalibrator::TickProfilesPage()
 {
   PlaceText(false);
   MenuInput();
-  if (Pressed({TEXT("OculusTouch_Right_B_Click"), TEXT("OculusTouch_Left_Y_Click"), TEXT("Escape")}))
+  if (Pressed({TEXT("OculusTouch_Right_B_Click"), TEXT("Escape")}))
   {
     bLeft = true;  // B: out of the menu (the configuration in use stays)
   }
   Text->SetText(FText::FromString(TEXT("SIMDRIVE · CONFIGURACIONES DE CABINA\n")
-      TEXT("Usa, edita o borra una configuración, o crea una nueva (menú del mando izquierdo)")));
+      TEXT("Usa, edita o borra una configuración, o crea una nueva (menú del mando derecho)")));
   UpdateMenu();
   UpdateTipAxes();
   Beam->SetVisibility(false);
@@ -1225,21 +1225,21 @@ void ASimDriveCalibrator::UpdateText()
   switch (Step.Kind)
   {
     case EStep::Window:
-      Instruction = FString::Printf(TEXT("Luna %s: toca sus esquinas con la punta del mando (gatillo)\nB deshacer  ·  A terminar  ·  X saltar"), *Step.Name);
+      Instruction = FString::Printf(TEXT("Luna %s: toca sus esquinas con la punta del mando izquierdo (gatillo)\nX deshacer  ·  Y terminar"), *Step.Name);
       break;
     case EStep::Eye:
-      Instruction = TEXT("Siéntate normal y mira al frente\nA para guardar el ojo de referencia");
+      Instruction = TEXT("Siéntate normal y mira al frente\nY (mando izq.) para guardar el ojo de referencia");
       break;
     case EStep::Marks:
       Instruction = TEXT("3 MARCAS DE REFERENCIA: toca 3 puntos fijos de la cabina real (pegatinas o tornillos\n")
           TEXT("del salpicadero y los pilares, bien separados). Sirven para recolocar la calibracion\n")
-          TEXT("con F9 si las gafas pierden el seguimiento.  Gatillo: marca  ·  A guardar  ·  X saltar");
+          TEXT("con F9 si las gafas pierden el seguimiento.  Gatillo izq.: marca  ·  X deshacer  ·  Y guardar");
       break;
     case EStep::Save:
-      Instruction = TEXT("A para guardar la calibración  ·  Y volver");
+      Instruction = TEXT("Y (mando izq.) para guardar la calibración  ·  B volver");
       break;
     case EStep::Realign:
-      Instruction = TEXT("REALINEAR: toca las 3 marcas en el mismo orden que al calibrar (gatillo)\nB deshacer  ·  A aplicar y guardar");
+      Instruction = TEXT("REALINEAR: toca las 3 marcas en el mismo orden que al calibrar (gatillo izq.)\nX deshacer  ·  Y aplicar y guardar");
       break;
   }
   const FString Status = FString::Printf(TEXT("Paso %d/%d · puntos %d · margen %.1f cm"),
@@ -1312,7 +1312,7 @@ void ASimDriveCalibrator::Tick(float DeltaSeconds)
   }
   PlaceText(false);
   // the trigger clicks the menu while the ray points at it; anywhere else it adds a point
-  const bool bTriggerDown = Pressed({TEXT("OculusTouch_Right_Trigger_Click")});
+  const bool bTriggerDown = Pressed({TEXT("OculusTouch_Left_Trigger_Click")});
   const APlayerController *Player = GetWorld() != nullptr ? GetWorld()->GetFirstPlayerController() : nullptr;
   if (bTriggerDown && PointingAtMenu())
   {
@@ -1323,12 +1323,18 @@ void ASimDriveCalibrator::Tick(float DeltaSeconds)
   {
     AddPoint();
   }
-  if (bMenuPress && Player != nullptr && Player->WasInputKeyJustReleased(FKey(TEXT("OculusTouch_Right_Trigger_Click"))))
+  if (bMenuPress && Player != nullptr && Player->WasInputKeyJustReleased(FKey(TEXT("OculusTouch_Left_Trigger_Click"))))
   {
     Pointer->ReleasePointerKey(EKeys::LeftMouseButton);
     bMenuPress = false;
   }
-  if (Pressed({TEXT("OculusTouch_Right_B_Click"), TEXT("BackSpace")}))
+  if (Pressed({TEXT("OculusTouch_Left_X_Click")}) && Points.Num() > 0)
+  {
+    Points.Pop();  // X (left, the pointer hand): undo the last point
+    Message = TEXT("Punto deshecho");
+    UpdateMarkers();
+  }
+  else if (Pressed({TEXT("OculusTouch_Right_B_Click"), TEXT("BackSpace")}))
   {
     if (Points.Num() > 0)
     {
@@ -1358,11 +1364,11 @@ void ASimDriveCalibrator::Tick(float DeltaSeconds)
       return;
     }
   }
-  if (Pressed({TEXT("OculusTouch_Right_A_Click")}))
+  if (Pressed({TEXT("OculusTouch_Left_Y_Click")}))
   {
-    Finish();  // A (right): finish this step
+    Finish();  // Y (left, the pointer hand): finish this step
   }
-  MenuInput();  // left controller: the menu
+  MenuInput();  // right controller: the menu
   UpdateText();
   UpdateMenu();
   UpdateBeam();
