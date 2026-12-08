@@ -181,7 +181,9 @@ private:
   // hidden until their cell streams in (legacy tiled maps handled this by
   // putting out-of-range actors to sleep in ALargeMapManager).
   UPROPERTY(EditAnywhere, Category= "Traffic Light Manager")
-  int32 DormancyChecksPerTick = 150;
+  // 30 a tick still sweeps 4,400 signals in ~2 s at 72 FPS; 150 cost ~3 ms of
+  // game thread per frame on AlicanteXL (line traces against the full map).
+  int32 DormancyChecksPerTick = 30;
 
   UPROPERTY(EditAnywhere, Category= "Traffic Light Manager")
   float DormancyTraceDepth = 2000.0f;

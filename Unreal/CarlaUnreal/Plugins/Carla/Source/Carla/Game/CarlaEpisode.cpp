@@ -45,9 +45,19 @@
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
+#include "HAL/IConsoleManager.h"
 #include <util/ue-header-guard-end.h>
 
 constexpr TCHAR DefaultRecastBuilderPath[] = TEXT(RECASTBUILDER_PATH);
+
+// Every spawned vehicle and walker becomes a World Partition streaming source.
+// At 200 m each, 60 cars and 120 walkers kept most of AlicanteXL resident; the
+// actor only needs the ground around it (the cell it stands in loads anyway).
+static TAutoConsoleVariable<float> CVarTrafficStreamingRadius(
+    TEXT("carla.Streaming.TrafficSourceRadius"), 5000.0f,
+    TEXT("Radius (cm) of the World Partition streaming source given to non-hero ")
+    TEXT("vehicles and walkers at spawn. Was 20000."),
+    ECVF_Default);
 
 static FString BuildRecastBuilderFile()
 {
@@ -668,7 +678,8 @@ TPair<EActorSpawnResultStatus, FCarlaActor*> UCarlaEpisode::SpawnActorWithInfo(
       auto* Source = NewObject<UWorldPartitionStreamingSourceComponent>(Actor);
       FStreamingSourceShape Shape;
       Shape.bUseGridLoadingRange = false;
-      Shape.Radius = bIsHero ? EpisodeSettings.TileStreamingDistance : 20000.0f;
+      Shape.Radius = bIsHero ? EpisodeSettings.TileStreamingDistance
+                             : CVarTrafficStreamingRadius.GetValueOnGameThread();
       Source->Shapes.Add(Shape);
       Source->RegisterComponent();
 

@@ -22,7 +22,23 @@
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "TimerManager.h"
+#include "HAL/IConsoleManager.h"
 #include <util/ue-header-guard-end.h>
+
+// SimDrive performance switches (read when a walker spawns; respawn walkers to
+// compare). Measured on AlicanteXL (12/8/2026): 120 walkers cost 28.7 ms of
+// game thread, 14 ms of it CharacterMovement floor sweeps against the dense
+// twin collision meshes and 4.5 ms animating walkers nobody sees.
+static TAutoConsoleVariable<int32> CVarWalkerNavWalking(
+    TEXT("carla.Walker.NavWalking"), 1,
+    TEXT("1: walkers move in NavWalking mode (follow the navmesh, ground found by ")
+    TEXT("periodic line traces) instead of capsule sweeps every frame. 0: Walking."),
+    ECVF_Default);
+static TAutoConsoleVariable<int32> CVarWalkerAnimOnlyWhenRendered(
+    TEXT("carla.Walker.AnimOnlyWhenRendered"), 1,
+    TEXT("1: a walker's pose is only evaluated while some view (viewport, headset ")
+    TEXT("or camera sensor) renders it, with update-rate optimizations at range."),
+    ECVF_Default);
 
 AWalkerBase::AWalkerBase(const FObjectInitializer &ObjectInitializer)
   : Super(ObjectInitializer)
@@ -185,6 +201,12 @@ void AWalkerBase::BeginPlay()
   {
     BodyMesh->SetGenerateOverlapEvents(false);
     BodyMesh->bUpdateOverlapsOnAnimationFinalize = false;
+    if (CVarWalkerAnimOnlyWhenRendered.GetValueOnGameThread() != 0)
+    {
+      BodyMesh->VisibilityBasedAnimTickOption =
+          EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
+      BodyMesh->bEnableUpdateRateOptimizations = true;
+    }
   }
   if (AWalkerBase_IsMirror(*this))
   {
@@ -197,6 +219,24 @@ void AWalkerBase::BeginPlay()
       Primitive->SetGenerateOverlapEvents(false);
     }
     return;
+  }
+  if (CVarWalkerNavWalking.GetValueOnGameThread() != 0)
+  {
+    if (UCharacterMovementComponent *Movement = GetCharacterMovement())
+    {
+      // NavWalking only ignores WorldStatic/WorldDynamic on the capsule: the
+      // vehicle channel (hits, the proximity poll below) is untouched.
+      Movement->DefaultLandMovementMode = MOVE_NavWalking;
+      // Protected UPROPERTY: set through reflection. Line traces to the real
+      // geometry keep the feet on the ground where the navmesh is coarser.
+      if (FBoolProperty *Project = FindFProperty<FBoolProperty>(
+              UCharacterMovementComponent::StaticClass(), TEXT("bProjectNavMeshWalking")))
+      {
+        Project->SetPropertyValue_InContainer(Movement, true);
+      }
+      Movement->bSweepWhileNavWalking = false;
+      Movement->SetMovementMode(MOVE_NavWalking);
+    }
   }
   // Primary detection: the physical hit itself. The same contact also
   // feeds the collision sensor, so clients keep receiving the collision

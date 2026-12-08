@@ -625,8 +625,10 @@ void ATrafficLightManager::UpdateSignalGroundDormancy()
   // place that learns when the ground below a signal becomes resident, so the
   // snap rides it instead of running once at generation time.
   const bool bSnapToGround = bAdjustSignsHeightToGround;
-  const TArray<AActor*> IgnoredActors =
-      bSnapToGround ? GetSignsToIgnoreWhileTracing() : TArray<AActor*>();
+  // Built only when a sign in this slice still has to be snapped: copying every
+  // signal (4,400+ on AlicanteXL) on every tick was wasted once all are placed.
+  TArray<AActor*> IgnoredActors;
+  bool bIgnoredActorsBuilt = false;
   const TArray<UPrimitiveComponent*> NoIgnoredComponents;
   bool bSweepWrapped = false;
   const int32 Checks = FMath::Min(DormancyChecksPerTick, Num);
@@ -657,7 +659,14 @@ void ATrafficLightManager::UpdateSignalGroundDormancy()
     {
       Sign->SetActorHiddenInGame(!bGroundResident);
     }
-    if (bSnapToGround && bGroundResident &&
+    const bool bNeedsSnap = bSnapToGround && bGroundResident &&
+        !Sign->bPositioned && Sign->bGeneratedFromOpenDRIVE;
+    if (bNeedsSnap && !bIgnoredActorsBuilt)
+    {
+      IgnoredActors = GetSignsToIgnoreWhileTracing();
+      bIgnoredActorsBuilt = true;
+    }
+    if (bNeedsSnap &&
         TrafficSignHeightUtils::AdjustSignToGround(
             World, Sign, IgnoredActors, NoIgnoredComponents))
     {
