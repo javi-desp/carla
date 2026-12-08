@@ -17,6 +17,8 @@
 #include <util/ue-header-guard-begin.h>
 #include "Camera/CameraComponent.h"
 #include "ProceduralMeshComponent.h"
+#include "Engine/StaticMesh.h"
+#include "Components/StaticMeshComponent.h"
 #include "Components/StereoLayerComponent.h"
 #include "Engine/Texture2D.h"
 #include "ImageUtils.h"
@@ -59,8 +61,9 @@ namespace
   TAutoConsoleVariable<int32> CVarHideEgo(
       TEXT("simdrive.DriverView.HideEgo"), 1,
       TEXT("Mixed reality (simdrive.Cabin): 1 hides the whole ego car from the driver (so its interior cannot ")
-      TEXT("cover the real cockpit), 0 shows it: the mask still shows the simulation only through the window ")
-      TEXT("openings, so the bonnet and the outside mirrors appear there. Can be changed live."),
+      TEXT("cover the real cockpit), 0 shows it all (the mask still shows the simulation only through the window ")
+      TEXT("openings), 2 shows only the bonnet and the doors with their outside mirrors (cars built from parts, ")
+      TEXT("like the UE 5.8 Tesla; others stay hidden). Can be changed live."),
       ECVF_Default);
 
   TAutoConsoleVariable<float> CVarVrStartDelay(
@@ -550,7 +553,7 @@ void USimDriveDriverViewSubsystem::ApplyAnchor(bool bOk, const FTransform &Ancho
 
 void USimDriveDriverViewSubsystem::ApplyEgoVisibility(AActor &Target, APlayerController &Player)
 {
-  const int32 Wanted = CVarHideEgo.GetValueOnGameThread() != 0 ? 1 : 0;
+  const int32 Wanted = FMath::Clamp(CVarHideEgo.GetValueOnGameThread(), 0, 2);
   if (!bMaskActive || Wanted == AppliedHideEgo)
   {
     return;
@@ -558,20 +561,33 @@ void USimDriveDriverViewSubsystem::ApplyEgoVisibility(AActor &Target, APlayerCon
   // Only the car's own primitives: HiddenActors would also hide everything attached to it (the cabin).
   TInlineComponentArray<UPrimitiveComponent *> CarPrimitives;
   Target.GetComponents(CarPrimitives);
+  int32 Shown = 0;
   for (UPrimitiveComponent *Primitive : CarPrimitives)
   {
-    if (Wanted != 0)
+    bool bHide = Wanted == 1;
+    if (Wanted == 2)
+    {
+      // Cars built from parts (e.g. the UE 5.8 Tesla: SM_Model3_Body holds the whole interior, SM_Model3_Hood
+      // only paint, the doors carry the outside mirrors): keep the bonnet and the doors, hide everything else.
+      // A car made of one skeletal mesh has no such parts and stays hidden, as with 1.
+      const UStaticMeshComponent *Part = Cast<UStaticMeshComponent>(Primitive);
+      const FString Mesh = (Part != nullptr && Part->GetStaticMesh() != nullptr) ? Part->GetStaticMesh()->GetName() : FString();
+      bHide = !(Mesh.Contains(TEXT("Hood")) || Mesh.Contains(TEXT("Bonnet")) || Mesh.Contains(TEXT("Door"))
+                || Mesh.Contains(TEXT("Mirror")));
+    }
+    if (bHide)
     {
       Player.HiddenPrimitiveComponents.AddUnique(Primitive);
     }
     else
     {
       Player.HiddenPrimitiveComponents.Remove(Primitive);
+      ++Shown;
     }
   }
   AppliedHideEgo = Wanted;
-  UE_LOG(LogCarla, Log, TEXT("SimDrive: ego car %s from the driver (simdrive.DriverView.HideEgo %d)"),
-      Wanted != 0 ? TEXT("hidden") : TEXT("shown"), Wanted);
+  UE_LOG(LogCarla, Log, TEXT("SimDrive: simdrive.DriverView.HideEgo %d: %d of %d ego car parts shown to the driver"),
+      Wanted, Shown, CarPrimitives.Num());
 }
 
 void USimDriveDriverViewSubsystem::UpdateCabinDebug()
