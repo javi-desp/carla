@@ -351,13 +351,37 @@ void AWalkerBase::CheckVehicleImpact()
   // anywhere near (120 walker queries every frame cost ~5 ms on AlicanteXL,
   // 12/8/2026). A vehicle counts as near if its center is within the query
   // radius plus half the longest vehicle (a bus).
+  // The vehicle positions are gathered once per frame from CARLA's registry and
+  // shared by every walker (TActorIterator per walker cost ~1 ms each).
   {
+    static uint64 GVehiclesFrame = MAX_uint64;
+    static TArray<FVector> GVehicleLocations;
+    if (GVehiclesFrame != GFrameCounter)
+    {
+      GVehiclesFrame = GFrameCounter;
+      GVehicleLocations.Reset();
+      if (UCarlaEpisode *Episode = UCarlaStatics::GetCurrentEpisode(GetWorld()))
+      {
+        for (const auto &Entry : Episode->GetActorRegistry())
+        {
+          const FCarlaActor *View = Entry.Value.Get();
+          if (View != nullptr && View->GetActorType() == FCarlaActor::ActorType::Vehicle &&
+              !View->IsDormant())
+          {
+            if (const AActor *Vehicle = const_cast<FCarlaActor *>(View)->GetActor())
+            {
+              GVehicleLocations.Add(Vehicle->GetActorLocation());
+            }
+          }
+        }
+      }
+    }
     const FVector Here = GetActorLocation();
     const float Reach = QueryRadius + 700.0f;
     bool bAnyNear = false;
-    for (TActorIterator<ACarlaWheeledVehicle> It(GetWorld()); It; ++It)
+    for (const FVector &VehicleLocation : GVehicleLocations)
     {
-      if (FVector::DistSquared(It->GetActorLocation(), Here) < Reach * Reach)
+      if (FVector::DistSquared(VehicleLocation, Here) < Reach * Reach)
       {
         bAnyNear = true;
         break;
