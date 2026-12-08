@@ -28,6 +28,51 @@
 #include "CoreGlobals.h"
 #include <util/ue-header-guard-end.h>
 
+// Every tick serializes every registered actor. On large twins most of them are
+// static signals (AlicanteXL: 3,149 signs + 1,865 lights) and, per signal and
+// per tick, the snapshot looked up its sign component, converted the sign id
+// to UTF-8 and read velocities from the physics scene: 4.5 ms of game thread
+// for the signs alone (12/8/2026). The id and component are cached here,
+// validated against the live id every tick, so the output is unchanged.
+struct FWorldObserverSignCache
+{
+  TWeakObjectPtr<USignComponent> Component;
+  FString From;
+  char Utf8[64] = {};
+  size_t Length = 0;
+  bool bValid = false;
+};
+
+static TMap<const AActor *, FWorldObserverSignCache> GWorldObserverSignCache;
+
+template <size_t N>
+static void FWorldObserver_WriteSignId(
+    FWorldObserverSignCache &Entry, const FString &SignId, char (&Out)[N])
+{
+  static_assert(N <= sizeof(Entry.Utf8), "sign id buffer larger than the cache");
+  if (!Entry.bValid || !Entry.From.Equals(SignId, ESearchCase::CaseSensitive))
+  {
+    const std::string Utf8 = carla::rpc::FromFString(SignId);
+    Entry.Length = Utf8.length();
+    if (Entry.Length > N)
+    {
+      UE_LOG(LogCarla, Warning, TEXT("The max size of a signal id is 32. %s (%d)"), *SignId, Utf8.length());
+      Entry.Length = N;
+    }
+    std::memcpy(Entry.Utf8, Utf8.c_str(), Entry.Length);
+    Entry.From = SignId;
+    Entry.bValid = true;
+  }
+  std::memset(Out, '\0', N);
+  std::memcpy(Out, Entry.Utf8, Entry.Length);
+}
+
+static bool FWorldObserver_IsStaticSignal(const FCarlaActor &View)
+{
+  using AType = FCarlaActor::ActorType;
+  return View.GetActorType() == AType::TrafficSign || View.GetActorType() == AType::TrafficLight;
+}
+
 static auto FWorldObserver_GetActorState(const FCarlaActor &View, const FActorRegistry &Registry)
 {
   using AType = FCarlaActor::ActorType;
@@ -134,17 +179,10 @@ static auto FWorldObserver_GetActorState(const FCarlaActor &View, const FActorRe
         }
         else
         {
-          const FString fstring_sign_id = TrafficLightComponent->GetSignId();
-          const std::string sign_id = carla::rpc::FromFString(fstring_sign_id);
-          constexpr size_t max_size = sizeof(state.traffic_light_data.sign_id);
-          size_t sign_id_length = sign_id.length();
-          if(max_size < sign_id_length)
-          {
-            UE_LOG(LogCarla, Warning, TEXT("The max size of a signal id is 32. %s (%d)"), *fstring_sign_id, sign_id.length());
-            sign_id_length = max_size;
-          }
-          std::memset(state.traffic_light_data.sign_id, '\0', max_size);
-          std::memcpy(state.traffic_light_data.sign_id, sign_id.c_str(), sign_id_length);
+          FWorldObserver_WriteSignId(
+              GWorldObserverSignCache.FindOrAdd(TrafficLight),
+              TrafficLightComponent->GetSignId(),
+              state.traffic_light_data.sign_id);
           state.traffic_light_data.state = static_cast<TLS>(TrafficLightComponent->GetLightState());
           state.traffic_light_data.green_time = Controller->GetGreenTime();
           state.traffic_light_data.yellow_time = Controller->GetYellowTime();
@@ -161,22 +199,18 @@ static auto FWorldObserver_GetActorState(const FCarlaActor &View, const FActorRe
     auto TrafficSign = Cast<ATrafficSignBase>(View.GetActor());
     if (TrafficSign != nullptr)
     {
-      USignComponent* TrafficSignComponent =
-        Cast<USignComponent>(TrafficSign->FindComponentByClass<USignComponent>());
-
-      if(TrafficSignComponent)
+      FWorldObserverSignCache &Entry = GWorldObserverSignCache.FindOrAdd(TrafficSign);
+      USignComponent *TrafficSignComponent = Entry.Component.Get();
+      if (TrafficSignComponent == nullptr || TrafficSignComponent->GetOwner() != TrafficSign)
       {
-        const FString fstring_sign_id = TrafficSignComponent->GetSignId();
-        const std::string sign_id = carla::rpc::FromFString(fstring_sign_id);
-        constexpr size_t max_size = sizeof(state.traffic_sign_data.sign_id);
-        size_t sign_id_length = sign_id.length();
-        if(max_size < sign_id_length)
-        {
-          UE_LOG(LogCarla, Warning, TEXT("The max size of a signal id is 32. %s (%d)"), *fstring_sign_id, sign_id.length());
-          sign_id_length = max_size;
-        }
-        std::memset(state.traffic_light_data.sign_id, '\0', max_size);
-        std::memcpy(state.traffic_sign_data.sign_id, sign_id.c_str(), sign_id_length);
+        TrafficSignComponent = TrafficSign->FindComponentByClass<USignComponent>();
+        Entry.Component = TrafficSignComponent;
+        Entry.bValid = false;
+      }
+      if (TrafficSignComponent)
+      {
+        FWorldObserver_WriteSignId(
+            Entry, TrafficSignComponent->GetSignId(), state.traffic_sign_data.sign_id);
       }
     }
   }
@@ -396,9 +430,14 @@ static carla::Buffer FWorldObserver_Serialize(
       // despite the walker actually moving. All other actor types are
       // unaffected: the base FCarlaActor::GetActorVelocity() still just
       // returns GetActor()->GetVelocity(), identical to before.
-      Velocity = TO_METERS * View->GetActorVelocity();
-      AngularVelocity = FWorldObserver_GetAngularVelocity(*View, *Actor);
-      Acceleration = FWorldObserver_GetAcceleration(*View, Velocity, DeltaSeconds);
+      // Signals never move: their velocities stay zero without reading the
+      // physics scene for thousands of actors every tick.
+      if (!FWorldObserver_IsStaticSignal(*View))
+      {
+        Velocity = TO_METERS * View->GetActorVelocity();
+        AngularVelocity = FWorldObserver_GetAngularVelocity(*View, *Actor);
+        Acceleration = FWorldObserver_GetAcceleration(*View, Velocity, DeltaSeconds);
+      }
       State = FWorldObserver_GetActorState(*View, Registry);
     }
     ActorTransform = View->GetActorGlobalTransform();

@@ -20,6 +20,7 @@
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "Engine/OverlapResult.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "TimerManager.h"
 #include "HAL/IConsoleManager.h"
@@ -345,6 +346,28 @@ void AWalkerBase::CheckVehicleImpact()
   const float Dt = FMath::Max(VehicleSensorPeriod, GetWorld()->GetDeltaSeconds());
   const float QueryRadius =
       ContactRadius + VehicleBodyAllowance + VehicleSensorSpeedBound * Dt * 1.25f;
+
+  // Cheap pre-filter before the physics query: most walkers have no vehicle
+  // anywhere near (120 walker queries every frame cost ~5 ms on AlicanteXL,
+  // 12/8/2026). A vehicle counts as near if its center is within the query
+  // radius plus half the longest vehicle (a bus).
+  {
+    const FVector Here = GetActorLocation();
+    const float Reach = QueryRadius + 700.0f;
+    bool bAnyNear = false;
+    for (TActorIterator<ACarlaWheeledVehicle> It(GetWorld()); It; ++It)
+    {
+      if (FVector::DistSquared(It->GetActorLocation(), Here) < Reach * Reach)
+      {
+        bAnyNear = true;
+        break;
+      }
+    }
+    if (!bAnyNear)
+    {
+      return;
+    }
+  }
 
   TArray<FOverlapResult> Overlaps;
   FCollisionObjectQueryParams ObjectParams;
