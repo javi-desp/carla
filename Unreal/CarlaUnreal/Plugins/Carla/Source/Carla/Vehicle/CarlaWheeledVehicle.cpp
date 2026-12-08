@@ -84,9 +84,28 @@ ACarlaWheeledVehicle::ACarlaWheeledVehicle(const FObjectInitializer& ObjectIniti
 
 ACarlaWheeledVehicle::~ACarlaWheeledVehicle() {}
 
+// SimDrive performance switch (read at spawn): the vehicle's animation only
+// turns and steers the wheels; the body moves with its physics body either
+// way. Animation of 60+ actors cost ~2.3 ms of game thread on AlicanteXL
+// (12/8/2026), most of it for vehicles nobody was looking at.
+static TAutoConsoleVariable<int32> CVarVehicleAnimOnlyWhenRendered(
+    TEXT("carla.Vehicle.AnimOnlyWhenRendered"), 1,
+    TEXT("1: a vehicle's skeletal pose (wheels) is only evaluated while some view ")
+    TEXT("(viewport, headset or camera sensor) renders it."),
+    ECVF_Default);
+
 void ACarlaWheeledVehicle::BeginPlay()
 {
   Super::BeginPlay();
+
+  if (CVarVehicleAnimOnlyWhenRendered.GetValueOnGameThread() != 0)
+  {
+    if (USkeletalMeshComponent *VehicleMesh = GetMesh())
+    {
+      VehicleMesh->VisibilityBasedAnimTickOption =
+          EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
+    }
+  }
 
   ActivateVehicleLightComponents();
 

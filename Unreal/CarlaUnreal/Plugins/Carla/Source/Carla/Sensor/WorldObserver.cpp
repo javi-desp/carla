@@ -382,12 +382,11 @@ static carla::Buffer FWorldObserver_Serialize(
 
   write_data(header);
 
-  // Write every actor.
-  for (auto& It : Registry)
+  // One actor's record; false if World Partition streamed it out without
+  // notifying the registry (the entry is still Active but the weak pointer is
+  // null): it is skipped that frame, as before.
+  auto BuildInfo = [&](const FCarlaActor *View, ActorDynamicState &Out) -> bool
   {
-    const FCarlaActor* View = It.Value.Get();
-    const FActorInfo* ActorInfo = View->GetActorInfo();
-
     FTransform ActorTransform;
     FVector Velocity(0.0f);
     carla::geom::Vector3D AngularVelocity(0.0f, 0.0f, 0.0f);
@@ -418,7 +417,7 @@ static carla::Buffer FWorldObserver_Serialize(
         // registry (the entry is still Active but the weak pointer is now
         // null). Skip it this frame; converting these to dormant on
         // stream-out is tracked as follow-up work.
-        continue;
+        return false;
       }
       // Go through FCarlaActor::GetActorVelocity() rather than
       // Actor->GetVelocity() directly: FWalkerActor overrides it to read
@@ -442,7 +441,7 @@ static carla::Buffer FWorldObserver_Serialize(
     }
     ActorTransform = View->GetActorGlobalTransform();
 
-    ActorDynamicState info = {
+    Out = ActorDynamicState{
       View->GetActorId(),
       View->GetActorState(),
       carla::geom::Transform(ActorTransform),
@@ -451,8 +450,82 @@ static carla::Buffer FWorldObserver_Serialize(
       Acceleration,
       State
     };
-    write_data(info);
+    return true;
+  };
+
+  // Signals (AlicanteXL: 3,149 signs + 1,865 lights) still cost ~3 ms per tick
+  // with the id cache: visiting each one's actor and transform is memory-bound.
+  // Their records are cached and recomputed round-robin: each tick a sign
+  // whose index matches the tick modulo 120 (whole set every ~1.7 s at 72 FPS;
+  // they never move) and lights modulo 8 (a light's state change reaches the
+  // clients at most ~0.1 s later). Everything is recomputed at once when the
+  // number of signals changes or on a new episode. Every actor is still in
+  // every snapshot (clients take a missing actor for a destroyed one); only
+  // their order in it changes, which clients do not rely on.
+  struct FSignalRecords
+  {
+    TArray<const FCarlaActor *> Views;   // this tick, in registry order
+    TArray<ActorDynamicState> Records;
+    TArray<bool> Valid;
+    int32 Source = -1;
+    uint64 Episode = MAX_uint64;
+  };
+  static FSignalRecords GSigns;
+  static FSignalRecords GLights;
+  static uint64 GSerializeTick = 0;
+  ++GSerializeTick;
+  GSigns.Views.Reset();
+  GLights.Views.Reset();
+
+  // Write every actor but the signals, which are collected for below.
+  for (auto& It : Registry)
+  {
+    const FCarlaActor* View = It.Value.Get();
+    check(View);
+    const FCarlaActor::ActorType Type = View->GetActorType();
+    if (Type == FCarlaActor::ActorType::TrafficSign)
+    {
+      GSigns.Views.Add(View);
+      continue;
+    }
+    if (Type == FCarlaActor::ActorType::TrafficLight)
+    {
+      GLights.Views.Add(View);
+      continue;
+    }
+    ActorDynamicState info{};
+    if (BuildInfo(View, info))
+    {
+      write_data(info);
+    }
   }
+
+  auto WriteSignals = [&](FSignalRecords &Cache, uint32 Period)
+  {
+    const int32 Num = Cache.Views.Num();
+    const bool bAll = Num != Cache.Source || Cache.Episode != Episode.GetId();
+    if (bAll)
+    {
+      Cache.Records.SetNumZeroed(Num);
+      Cache.Valid.Init(false, Num);
+      Cache.Source = Num;
+      Cache.Episode = Episode.GetId();
+    }
+    const uint32 Phase = static_cast<uint32>(GSerializeTick % Period);
+    for (int32 i = 0; i < Num; ++i)
+    {
+      if (bAll || (static_cast<uint32>(i) % Period) == Phase)
+      {
+        Cache.Valid[i] = BuildInfo(Cache.Views[i], Cache.Records[i]);
+      }
+      if (Cache.Valid[i])
+      {
+        write_data(Cache.Records[i]);
+      }
+    }
+  };
+  WriteSignals(GSigns, 120u);
+  WriteSignals(GLights, 8u);
 
   // Shrink buffer
   buffer.resize(current_size);
