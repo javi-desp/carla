@@ -224,8 +224,23 @@ void LocalizationStage::Update(const unsigned long index) {
       uint64_t selection_index = 0u;
       // Pseudo-randomized path selection if found more than one choice.
       if (next_waypoints.size() > 1) {
+        // SimDrive: drop the branches that only lead to dead ends while another one goes on (the
+        // vehicle would be destroyed there: marked_for_removal below). AlicanteXL has ~200 of them
+        // inside the city and lost 7-15 of 26 cars in 12 min (8/12/2026).
+        std::vector<SimpleWaypointPtr> through;
+        for (const SimpleWaypointPtr &candidate : next_waypoints) {
+          if (!LeadsOnlyToDeadEnds(candidate, DEAD_END_LOOKAHEAD)) {
+            through.push_back(candidate);
+          }
+        }
+        if (!through.empty() && through.size() < next_waypoints.size()) {
+          next_waypoints = through;
+        }
         double r_sample = random_device.next();
         selection_index = static_cast<uint64_t>(r_sample*next_waypoints.size()*0.01);
+        if (selection_index >= next_waypoints.size()) {
+          selection_index = next_waypoints.size() - 1u;
+        }
       } else if (next_waypoints.size() == 0) {
         if (!parameters.GetOSMMode()) {
           std::cout << "This map has dead-end roads, please change the set_open_street_map parameter to true" << std::endl;
@@ -443,7 +458,41 @@ void LocalizationStage::RemoveActor(ActorId actor_id) {
     large_vehicles_at_junction.erase(actor_id);
 }
 
+bool LocalizationStage::LeadsOnlyToDeadEnds(const SimpleWaypointPtr &start, const float max_distance) {
+  const uint64_t start_id = start->GetId();
+  auto cached = dead_end_cache.find(start_id);
+  if (cached != dead_end_cache.end()) {
+    return cached->second;
+  }
+  // Depth-first walk with the distance travelled so far; any path that reaches max_distance (or a
+  // waypoint already reached at least as far along) means the branch goes on.
+  std::unordered_map<uint64_t, float> best;
+  std::vector<std::pair<SimpleWaypointPtr, float>> stack {{start, 0.0f}};
+  bool only_dead_ends = true;
+  uint64_t visited = 0u;
+  while (!stack.empty() && only_dead_ends) {
+    auto [wp, dist] = stack.back();
+    stack.pop_back();
+    if (dist >= max_distance || ++visited > DEAD_END_MAX_NODES) {
+      only_dead_ends = false;  // goes on (or too big to tell: assume it does)
+      break;
+    }
+    auto seen = best.find(wp->GetId());
+    if (seen != best.end() && seen->second >= dist) {
+      continue;  // a loop, or reached before from no nearer: nothing new down there
+    }
+    best[wp->GetId()] = dist;
+    const std::vector<SimpleWaypointPtr> next = wp->GetNextWaypoint();
+    for (const SimpleWaypointPtr &n : next) {
+      stack.push_back({n, dist + wp->Distance(n->GetLocation())});
+    }
+  }
+  dead_end_cache[start_id] = only_dead_ends;
+  return only_dead_ends;
+}
+
 void LocalizationStage::Reset() {
+  dead_end_cache.clear();
   last_lane_change_swpt.clear();
   vehicles_at_junction_entrance.clear();
   vehicles_at_junction.clear();

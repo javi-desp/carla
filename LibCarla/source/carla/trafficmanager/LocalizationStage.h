@@ -48,6 +48,13 @@ private:
   std::unordered_set<ActorId> large_vehicles_at_junction;
   RandomGenerator &random_device;
   std::unordered_map<ActorId, std::pair<float, bool>> &large_vehicles;
+  /// SimDrive: per waypoint id, whether every path from it ends in a dead end soon (cleared on Reset).
+  std::unordered_map<uint64_t, bool> dead_end_cache;
+
+  /// SimDrive: true when every continuation from `start` ends (no next waypoint) within
+  /// `max_distance` metres. In OSM mode a vehicle whose route reaches a dead end is destroyed, so at a
+  /// fork the random choice skips such branches when another one goes on.
+  bool LeadsOnlyToDeadEnds(const SimpleWaypointPtr &start, const float max_distance);
 
   SimpleWaypointPtr AssignLaneChange(const ActorId actor_id,
                                      const cg::Location vehicle_location,

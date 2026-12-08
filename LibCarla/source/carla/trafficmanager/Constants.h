@@ -127,6 +127,10 @@ static const float LARGE_VEHICLES_JUNCTION_OFFSET_GAIN = 0.25f;
 // half-length to define the "alongside" window.
 static const float LARGE_VEHICLES_JUNCTION_CLEARANCE = 1.0f;
 static const float LARGE_VEHICLES_JUNCTION_SIDE_MARGIN = 2.0f;
+// SimDrive: at a fork, branches whose every continuation ends within this distance are skipped
+// (OSM mode destroys the vehicle at a dead end); the search gives up after this many waypoints.
+static const float DEAD_END_LOOKAHEAD = 300.0f;
+static const uint64_t DEAD_END_MAX_NODES = 4000u;
 } // namespace WaypointSelection
 
 namespace LaneChange {
