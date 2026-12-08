@@ -62,6 +62,12 @@ private:
   /// Hides the ego car from the driver and adds the mask post-process (shared by file and calibration).
   void SetupMask(AActor &Target, ASimDriveDriverView &NewView, APlayerController &Player);
 
+  /// Hides or shows the ego car from the driver following simdrive.DriverView.HideEgo (only once the mask
+  /// is set up); called again every tick so the variable can be changed live.
+  void ApplyEgoVisibility(AActor &Target, APlayerController &Player);
+  bool bMaskActive = false;
+  int32 AppliedHideEgo = -1;
+
   /// Calibration mode (simdrive.Calib 1 / F8) and re-alignment with the marks (simdrive.Calib 2 / F10):
   /// starts or ends the in-headset calibrator.
   void UpdateCalibration();

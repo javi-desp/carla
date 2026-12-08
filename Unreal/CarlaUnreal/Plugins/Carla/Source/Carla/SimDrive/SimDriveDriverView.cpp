@@ -16,6 +16,7 @@
 
 #include <util/ue-header-guard-begin.h>
 #include "Camera/CameraComponent.h"
+#include "ProceduralMeshComponent.h"
 #include "Components/StereoLayerComponent.h"
 #include "Engine/Texture2D.h"
 #include "ImageUtils.h"
@@ -53,6 +54,13 @@ namespace
       TEXT("Path of a cabin JSON (window openings in the vehicle frame). When set, the driver view becomes ")
       TEXT("mixed reality: simulation only through the openings, transparent (passthrough) elsewhere, ")
       TEXT("and the ego vehicle is hidden from the driver. Empty: full virtual view."),
+      ECVF_Default);
+
+  TAutoConsoleVariable<int32> CVarHideEgo(
+      TEXT("simdrive.DriverView.HideEgo"), 1,
+      TEXT("Mixed reality (simdrive.Cabin): 1 hides the whole ego car from the driver (so its interior cannot ")
+      TEXT("cover the real cockpit), 0 shows it: the mask still shows the simulation only through the window ")
+      TEXT("openings, so the bonnet and the outside mirrors appear there. Can be changed live."),
       ECVF_Default);
 
   TAutoConsoleVariable<float> CVarVrStartDelay(
@@ -279,14 +287,11 @@ void USimDriveDriverViewSubsystem::AttachCabin(AActor &Target, ASimDriveDriverVi
 
 void USimDriveDriverViewSubsystem::SetupMask(AActor &Target, ASimDriveDriverView &NewView, APlayerController &Player)
 {
-  // The real cockpit replaces the virtual one: hide the ego car from the driver (not from mirrors).
-  // Only its own primitives: HiddenActors would also hide everything attached to it (the cabin).
-  TInlineComponentArray<UPrimitiveComponent *> CarPrimitives;
-  Target.GetComponents(CarPrimitives);
-  for (UPrimitiveComponent *Primitive : CarPrimitives)
-  {
-    Player.HiddenPrimitiveComponents.AddUnique(Primitive);
-  }
+  // The real cockpit replaces the virtual one: hide the ego car from the driver (not from mirrors), unless
+  // simdrive.DriverView.HideEgo 0 (see ApplyEgoVisibility).
+  bMaskActive = true;
+  AppliedHideEgo = -1;
+  ApplyEgoVisibility(Target, Player);
   if (UMaterialInterface *Base = LoadObject<UMaterialInterface>(nullptr, MaskMaterialPath))
   {
     MaskMaterial = UMaterialInstanceDynamic::Create(Base, this);
@@ -543,6 +548,32 @@ void USimDriveDriverViewSubsystem::ApplyAnchor(bool bOk, const FTransform &Ancho
       MovedCm, TurnedDeg, MovedCm > 500.0 ? TEXT(" (large: check the windows)") : TEXT(""));
 }
 
+void USimDriveDriverViewSubsystem::ApplyEgoVisibility(AActor &Target, APlayerController &Player)
+{
+  const int32 Wanted = CVarHideEgo.GetValueOnGameThread() != 0 ? 1 : 0;
+  if (!bMaskActive || Wanted == AppliedHideEgo)
+  {
+    return;
+  }
+  // Only the car's own primitives: HiddenActors would also hide everything attached to it (the cabin).
+  TInlineComponentArray<UPrimitiveComponent *> CarPrimitives;
+  Target.GetComponents(CarPrimitives);
+  for (UPrimitiveComponent *Primitive : CarPrimitives)
+  {
+    if (Wanted != 0)
+    {
+      Player.HiddenPrimitiveComponents.AddUnique(Primitive);
+    }
+    else
+    {
+      Player.HiddenPrimitiveComponents.Remove(Primitive);
+    }
+  }
+  AppliedHideEgo = Wanted;
+  UE_LOG(LogCarla, Log, TEXT("SimDrive: ego car %s from the driver (simdrive.DriverView.HideEgo %d)"),
+      Wanted != 0 ? TEXT("hidden") : TEXT("shown"), Wanted);
+}
+
 void USimDriveDriverViewSubsystem::UpdateCabinDebug()
 {
   if (MaskMaterial != nullptr)
@@ -573,6 +604,8 @@ void USimDriveDriverViewSubsystem::Release()
       Player->HiddenPrimitiveComponents.Remove(Primitive);
     }
   }
+  bMaskActive = false;
+  AppliedHideEgo = -1;
   if (ASimDriveCalibrator *OldCalibrator = Calibrator.Get())
   {
     OldCalibrator->Destroy();
@@ -691,6 +724,10 @@ void USimDriveDriverViewSubsystem::Tick(float DeltaTime)
     UpdateLogo(false);
     View->Camera->SetFieldOfView(CVarFov.GetValueOnGameThread());
     UpdateCabinDebug();
+    if (APlayerController *Player = GetWorld()->GetFirstPlayerController())
+    {
+      ApplyEgoVisibility(*Vehicle, *Player);
+    }
     if (MaskMaterial != nullptr && !bPassthroughStarted)
     {
       StartPassthrough();  // VR may come on after the view (simdrive.VR.StartDelay)
