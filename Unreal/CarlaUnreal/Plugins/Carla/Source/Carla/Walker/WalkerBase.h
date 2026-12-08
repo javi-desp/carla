@@ -137,5 +137,10 @@ private:
 
   void TryKillFromVehicle(AActor *OtherActor);
 
+  /// Movement tick rate by distance to the viewer (carla.Walker.FarTickInterval).
+  void UpdateMovementTickRate();
+
   FTimerHandle VehicleSensorTimer;
+
+  FTimerHandle MovementLodTimer;
 };

@@ -21,7 +21,9 @@
 #include "Engine/OverlapResult.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "Camera/PlayerCameraManager.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "Kismet/GameplayStatics.h"
 #include "TimerManager.h"
 #include "HAL/IConsoleManager.h"
 #include <util/ue-header-guard-end.h>
@@ -34,6 +36,15 @@ static TAutoConsoleVariable<int32> CVarWalkerNavWalking(
     TEXT("carla.Walker.NavWalking"), 1,
     TEXT("1: walkers move in NavWalking mode (follow the navmesh, ground found by ")
     TEXT("periodic line traces) instead of capsule sweeps every frame. 0: Walking."),
+    ECVF_Default);
+static TAutoConsoleVariable<float> CVarWalkerFarTickInterval(
+    TEXT("carla.Walker.FarTickInterval"), 0.066f,
+    TEXT("Seconds between movement updates of walkers farther than carla.Walker.NearDistance ")
+    TEXT("from the viewer (0: every frame). 36 walkers cost ~2.5 ms of movement per frame.") ,
+    ECVF_Default);
+static TAutoConsoleVariable<float> CVarWalkerNearDistance(
+    TEXT("carla.Walker.NearDistance"), 5000.0f,
+    TEXT("cm from the viewer (player camera) within which walkers move every frame."),
     ECVF_Default);
 static TAutoConsoleVariable<int32> CVarWalkerAnimOnlyWhenRendered(
     TEXT("carla.Walker.AnimOnlyWhenRendered"), 1,
@@ -239,6 +250,11 @@ void AWalkerBase::BeginPlay()
       Movement->SetMovementMode(MOVE_NavWalking);
     }
   }
+  // Walkers away from the viewer update their movement less often (twice a
+  // second the rate is chosen again from the distance to the player camera).
+  GetWorldTimerManager().SetTimer(
+      MovementLodTimer, this, &AWalkerBase::UpdateMovementTickRate, 0.5f, /*bLoop=*/true,
+      FMath::FRandRange(0.0f, 0.5f));
   // Primary detection: the physical hit itself. The same contact also
   // feeds the collision sensor, so clients keep receiving the collision
   // event exactly like they always have; the capsule is un-walled right
@@ -311,6 +327,36 @@ void AWalkerBase::TryKillFromVehicle(AActor *OtherActor)
   if (ImpactVelocity.Size() >= VehicleKillSpeed)
   {
     Kill(ImpactVelocity, Vehicle);
+  }
+}
+
+void AWalkerBase::UpdateMovementTickRate()
+{
+  UCharacterMovementComponent *Movement = GetCharacterMovement();
+  if (Movement == nullptr)
+  {
+    return;
+  }
+  if (!bAlive)
+  {
+    Movement->SetComponentTickInterval(0.0f);
+    GetWorldTimerManager().ClearTimer(MovementLodTimer);
+    return;
+  }
+  float Interval = 0.0f;
+  const float Far = CVarWalkerFarTickInterval.GetValueOnGameThread();
+  const APlayerCameraManager *Camera = UGameplayStatics::GetPlayerCameraManager(this, 0);
+  if (Far > 0.0f && Camera != nullptr)
+  {
+    const float Near = CVarWalkerNearDistance.GetValueOnGameThread();
+    if (FVector::DistSquared(Camera->GetCameraLocation(), GetActorLocation()) > Near * Near)
+    {
+      Interval = Far;
+    }
+  }
+  if (Movement->GetComponentTickInterval() != Interval)
+  {
+    Movement->SetComponentTickInterval(Interval);
   }
 }
 
