@@ -887,10 +887,18 @@ namespace
     // anchor displacement: a point fixed to the anchor follows it
     {
       const FTransform Saved(FQuat(FVector::UpVector, 0.4), FVector(30, -10, 100));
-      const FTransform Now = Saved * Moved;  // the tracking origin moved by Moved
+      // tracking spaces are gravity-aligned: the origin can only turn about the vertical and shift
+      const FTransform Level(FQuat(FVector::UpVector, 1.2), FVector(-300, 55, 4));
+      const FTransform Now = Saved * Level;
       const FTransform D = SimDriveAnchor::Displacement(Saved, Now);
-      const double E = FVector::Dist(D.TransformPosition(Truth[2]), Moved.TransformPosition(Truth[2]));
+      const double E = FVector::Dist(D.TransformPosition(Truth[2]), Level.TransformPosition(Truth[2]));
       Check(E < 0.01, FString::Printf(TEXT("anchor displacement maps the cabin: error %.4f cm"), E));
+      // a reading of the anchor tilted by 1 deg (orientation noise) leaves the cabin level
+      const FTransform Noisy(FQuat(FVector::ForwardVector, FMath::DegreesToRadians(1.0)) * Now.GetRotation(), Now.GetLocation());
+      const FTransform DN = SimDriveAnchor::Displacement(Saved, Noisy);
+      const double Tilt = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(DN.GetRotation().GetUpVector().Z, -1.0, 1.0)));
+      const double EN = FVector::Dist(DN.TransformPosition(Truth[2]), Level.TransformPosition(Truth[2]));
+      Check(Tilt < 0.001 && EN < 1.0, FString::Printf(TEXT("anchor tilt noise ignored: tilt %.4f deg, error %.3f cm"), Tilt, EN));
     }
     UE_LOG(LogCarla, Log, TEXT("SimDrive calib self-test: %s"), Failed == 0 ? TEXT("ALL PASSED") : *FString::Printf(TEXT("%d FAILED"), Failed));
   }

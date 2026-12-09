@@ -25,15 +25,19 @@ namespace SimDriveAnchor
   /// Built with the Meta XR plugin and running in a headset.
   CARLA_API bool IsAvailable();
 
-  /// Creates an anchor at WorldPose, saves it in the headset (local storage) and answers with its
-  /// UUID and its real pose in tracking space, read back from the runtime.
-  CARLA_API void CreateAndSave(UWorld &World, const FTransform &WorldPose, FDone Done);
+  /// Creates an anchor at TargetTracking (a pose in tracking space, cm), saves it in the headset (local
+  /// storage) and answers with its UUID and its real pose in tracking space, read back from the runtime.
+  /// The runtime's world -> tracking conversion is not trusted (in editor builds the Meta plugin re-bases
+  /// the pose on the player camera): the anchor is read back before saving and, when it landed more than
+  /// 10 cm from the target, destroyed and created again with that error compensated (up to 2 retries).
+  CARLA_API void CreateAndSave(UWorld &World, const FTransform &TargetTracking, FDone Done);
 
   /// Loads a saved anchor and answers with its current pose in tracking space (waits up to 10 s for
   /// the headset to locate it).
   CARLA_API void Locate(const FString &Uuid, FDone Done);
 
   /// Transform that moves a calibration made when the anchor was at Saved to where it is Now (both
-  /// in tracking space): T(p) = Now(Saved^-1(p)).
+  /// in tracking space): T(p) = Now(Saved^-1(p)), reduced to a turn about the vertical plus a shift
+  /// (both spaces are gravity-aligned) that keeps the anchor's position exact.
   CARLA_API FTransform Displacement(const FTransform &Saved, const FTransform &Now);
 }

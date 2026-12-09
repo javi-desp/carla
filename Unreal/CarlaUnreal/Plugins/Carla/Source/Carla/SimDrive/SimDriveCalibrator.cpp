@@ -636,9 +636,10 @@ void ASimDriveCalibrator::SaveAnchor(const FString &Path)
     Centre = (Calib.Marks[0] + Calib.Marks[1] + Calib.Marks[2]) / 3.0;
   }
   const FTransform PoseTracking(FRotator(0.0, Calib.Forward.Rotation().Yaw, 0.0), Centre);
-  // tracking space -> world: the driver view's root is the tracking origin
-  const FTransform World = PoseTracking * V->GetRootComponent()->GetComponentTransform();
-  SimDriveAnchor::CreateAndSave(*GetWorld(), World,
+  // in tracking space: CreateAndSave converts it with the XR system's own tracking-to-world and checks
+  // where the anchor landed (12/9: the anchor of "Cabina 2" ended up 4.8 m away, under the floor,
+  // so every realignment turned the windows around a far point)
+  SimDriveAnchor::CreateAndSave(*GetWorld(), PoseTracking,
       [Path](bool bOk, const FString &Uuid, const FTransform &Pose, const FString &Why)
       {
         if (!bOk)

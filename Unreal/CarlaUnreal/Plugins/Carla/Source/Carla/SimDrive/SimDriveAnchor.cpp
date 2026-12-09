@@ -27,7 +27,12 @@
 FTransform SimDriveAnchor::Displacement(const FTransform &Saved, const FTransform &Now)
 {
   // UE order: (A * B) applies A first. Saved^-1 takes a point to the anchor's frame, Now back out.
-  return Saved.Inverse() * Now;
+  const FTransform Full = Saved.Inverse() * Now;
+  // Tracking spaces are always gravity-aligned: only a turn about the vertical is real, any pitch or
+  // roll is noise in the anchor's orientation (and tilts the windows around a far anchor). Keep the yaw
+  // and choose the translation so the anchor's own position still maps exactly onto where it is now.
+  const FQuat Yaw(FVector::UpVector, FMath::DegreesToRadians(Full.Rotator().Yaw));
+  return FTransform(Yaw, Now.GetLocation() - Yaw.RotateVector(Saved.GetLocation()));
 }
 
 #if WITH_SIMDRIVE_ANCHORS
@@ -69,78 +74,131 @@ bool SimDriveAnchor::IsAvailable()
   return GEngine != nullptr && GEngine->XRSystem.IsValid() && GEngine->IsStereoscopic3D();
 }
 
-void SimDriveAnchor::CreateAndSave(UWorld &World, const FTransform &WorldPose, FDone Done)
+namespace
+{
+  /// Tracking space -> world, as the XR system sees it now.
+  FTransform TrackingToWorld()
+  {
+    return GEngine != nullptr && GEngine->XRSystem.IsValid() ? GEngine->XRSystem->GetTrackingToWorldTransform()
+                                                             : FTransform::Identity;
+  }
+
+  /// One attempt: creates the anchor from InWorld, reads its pose back and either saves it (close enough
+  /// to the target, or out of retries) or destroys it and tries again with the error compensated.
+  void CreateAttempt(TWeakObjectPtr<UWorld> WeakWorld, const FTransform &Target, const FTransform &InWorld,
+                     int32 RetriesLeft, SimDriveAnchor::FDone Done)
+  {
+    UWorld *World = WeakWorld.Get();
+    if (World == nullptr)
+    {
+      Done(false, FString(), FTransform::Identity, TEXT("the world is gone"));
+      return;
+    }
+    // a throwaway holder: the anchor component moves its owner every frame, so never the view or the cabin
+    FActorSpawnParameters Params;
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    AActor *Holder = World->SpawnActor<AActor>(AActor::StaticClass(), InWorld, Params);
+    if (Holder == nullptr)
+    {
+      Done(false, FString(), FTransform::Identity, TEXT("could not spawn the anchor holder"));
+      return;
+    }
+    USceneComponent *Root = NewObject<USceneComponent>(Holder, TEXT("AnchorRoot"));
+    Holder->SetRootComponent(Root);
+    Root->RegisterComponent();
+    Holder->SetActorTransform(InWorld);
+    TWeakObjectPtr<AActor> WeakHolder = Holder;
+    auto Fail = [WeakHolder, Done](const FString &Why)
+    {
+      if (WeakHolder.IsValid())
+      {
+        WeakHolder->Destroy();
+      }
+      Done(false, FString(), FTransform::Identity, Why);
+    };
+    EOculusXRAnchorResult::Type Result = EOculusXRAnchorResult::Success;
+    const bool bStarted = OculusXRAnchors::FOculusXRAnchors::CreateSpatialAnchor(InWorld, Holder,
+        FOculusXRSpatialAnchorCreateDelegate::CreateLambda(
+            [WeakWorld, WeakHolder, Target, InWorld, RetriesLeft, Done, Fail](
+                EOculusXRAnchorResult::Type Created, UOculusXRAnchorComponent *Anchor)
+            {
+              if (!Succeeded(Created) || Anchor == nullptr)
+              {
+                Fail(FString::Printf(TEXT("create failed (%d)"), static_cast<int32>(Created)));
+                return;
+              }
+              TWeakObjectPtr<UOculusXRAnchorComponent> WeakAnchor = Anchor;
+              WaitForPose(Anchor->GetHandle().GetValue(), FString(), 5.0,
+                  [WeakWorld, WeakHolder, WeakAnchor, Target, InWorld, RetriesLeft, Done, Fail](
+                      bool bLocated, const FString &, const FTransform &Landed, const FString &Why)
+                  {
+                    if (!bLocated || !WeakAnchor.IsValid())
+                    {
+                      Fail(bLocated ? FString(TEXT("the anchor component is gone")) : Why);
+                      return;
+                    }
+                    const double OffCm = FVector::Dist(Landed.GetLocation(), Target.GetLocation());
+                    const double OffDeg = FMath::RadiansToDegrees(
+                        Landed.GetRotation().AngularDistance(Target.GetRotation()));
+                    UE_LOG(LogCarla, Log, TEXT("SimDrive anchor: landed %.1f cm / %.1f deg from the target (%d retries left)"),
+                        OffCm, OffDeg, RetriesLeft);
+                    if ((OffCm > 10.0 || OffDeg > 2.0) && RetriesLeft > 0)
+                    {
+                      // the runtime maps In -> Landed = In * A (A constant over these frames): A = In^-1 * Landed,
+                      // so In' = Target * A^-1 lands on the target
+                      const FTransform Corrected = Target * Landed.Inverse() * InWorld;
+                      if (WeakHolder.IsValid())
+                      {
+                        WeakHolder->Destroy();  // not saved yet: the anchor dies with its handle
+                      }
+                      CreateAttempt(WeakWorld, Target, Corrected, RetriesLeft - 1, Done);
+                      return;
+                    }
+                    EOculusXRAnchorResult::Type SaveStart = EOculusXRAnchorResult::Success;
+                    const bool bSaving = OculusXRAnchors::FOculusXRAnchors::SaveAnchor(WeakAnchor.Get(),
+                        EOculusXRSpaceStorageLocation::Local,
+                        FOculusXRAnchorSaveDelegate::CreateLambda(
+                            [WeakHolder, Done, Fail](EOculusXRAnchorResult::Type SavedResult, UOculusXRAnchorComponent *Saved)
+                            {
+                              if (!Succeeded(SavedResult) || Saved == nullptr)
+                              {
+                                Fail(FString::Printf(TEXT("save failed (%d)"), static_cast<int32>(SavedResult)));
+                                return;
+                              }
+                              // read the pose back once more: that is the anchor the realignment will use
+                              WaitForPose(Saved->GetHandle().GetValue(), Saved->GetUUID().ToString(), 5.0,
+                                  [WeakHolder, Done](bool bOk, const FString &Uuid, const FTransform &Pose, const FString &Message)
+                                  {
+                                    if (WeakHolder.IsValid())
+                                    {
+                                      WeakHolder->Destroy();  // releases the handle; the saved anchor stays in the headset
+                                    }
+                                    Done(bOk, Uuid, Pose, Message);
+                                  });
+                            }),
+                        SaveStart);
+                    if (!bSaving)
+                    {
+                      Fail(FString::Printf(TEXT("save refused (%d)"), static_cast<int32>(SaveStart)));
+                    }
+                  });
+            }),
+        Result);
+    if (!bStarted)
+    {
+      Fail(FString::Printf(TEXT("spatial anchors not available in this runtime (%d)"), static_cast<int32>(Result)));
+    }
+  }
+} // namespace
+
+void SimDriveAnchor::CreateAndSave(UWorld &World, const FTransform &TargetTracking, FDone Done)
 {
   if (!IsAvailable())
   {
     Done(false, FString(), FTransform::Identity, TEXT("no headset"));
     return;
   }
-  // a throwaway holder: the anchor component moves its owner every frame, so never the view or the cabin
-  FActorSpawnParameters Params;
-  Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-  AActor *Holder = World.SpawnActor<AActor>(AActor::StaticClass(), WorldPose, Params);
-  if (Holder == nullptr)
-  {
-    Done(false, FString(), FTransform::Identity, TEXT("could not spawn the anchor holder"));
-    return;
-  }
-  USceneComponent *Root = NewObject<USceneComponent>(Holder, TEXT("AnchorRoot"));
-  Holder->SetRootComponent(Root);
-  Root->RegisterComponent();
-  Holder->SetActorTransform(WorldPose);
-  TWeakObjectPtr<AActor> WeakHolder = Holder;
-  auto Fail = [WeakHolder, Done](const FString &Why)
-  {
-    if (WeakHolder.IsValid())
-    {
-      WeakHolder->Destroy();
-    }
-    Done(false, FString(), FTransform::Identity, Why);
-  };
-  EOculusXRAnchorResult::Type Result = EOculusXRAnchorResult::Success;
-  const bool bStarted = OculusXRAnchors::FOculusXRAnchors::CreateSpatialAnchor(WorldPose, Holder,
-      FOculusXRSpatialAnchorCreateDelegate::CreateLambda(
-          [WeakHolder, Done, Fail](EOculusXRAnchorResult::Type Created, UOculusXRAnchorComponent *Anchor)
-          {
-            if (!Succeeded(Created) || Anchor == nullptr)
-            {
-              Fail(FString::Printf(TEXT("create failed (%d)"), static_cast<int32>(Created)));
-              return;
-            }
-            EOculusXRAnchorResult::Type SaveStart = EOculusXRAnchorResult::Success;
-            const bool bSaving = OculusXRAnchors::FOculusXRAnchors::SaveAnchor(Anchor, EOculusXRSpaceStorageLocation::Local,
-                FOculusXRAnchorSaveDelegate::CreateLambda(
-                    [WeakHolder, Done, Fail](EOculusXRAnchorResult::Type SavedResult, UOculusXRAnchorComponent *Saved)
-                    {
-                      if (!Succeeded(SavedResult) || Saved == nullptr)
-                      {
-                        Fail(FString::Printf(TEXT("save failed (%d)"), static_cast<int32>(SavedResult)));
-                        return;
-                      }
-                      // read the pose back from the runtime: that is the anchor, whatever the runtime's
-                      // own tracking-to-world was when it was created
-                      WaitForPose(Saved->GetHandle().GetValue(), Saved->GetUUID().ToString(), 5.0,
-                          [WeakHolder, Done](bool bOk, const FString &Uuid, const FTransform &Pose, const FString &Message)
-                          {
-                            if (WeakHolder.IsValid())
-                            {
-                              WeakHolder->Destroy();  // releases the handle; the saved anchor stays in the headset
-                            }
-                            Done(bOk, Uuid, Pose, Message);
-                          });
-                    }),
-                SaveStart);
-            if (!bSaving)
-            {
-              Fail(FString::Printf(TEXT("save refused (%d)"), static_cast<int32>(SaveStart)));
-            }
-          }),
-      Result);
-  if (!bStarted)
-  {
-    Fail(FString::Printf(TEXT("spatial anchors not available in this runtime (%d)"), static_cast<int32>(Result)));
-  }
+  CreateAttempt(&World, TargetTracking, TargetTracking * TrackingToWorld(), 2, Done);
 }
 
 void SimDriveAnchor::Locate(const FString &Uuid, FDone Done)
@@ -214,9 +272,11 @@ namespace
     const FVector Eye = Player->PlayerCameraManager->GetCameraLocation();
     const FRotator Look = Player->PlayerCameraManager->GetCameraRotation();
     const FTransform WorldPose(FRotator(0.0, Look.Yaw, 0.0), Eye + FRotator(0.0, Look.Yaw, 0.0).Vector() * 80.0);
-    UE_LOG(LogCarla, Log, TEXT("SimDrive anchor test: available=%d, creating at %s"), SimDriveAnchor::IsAvailable(), *WorldPose.GetLocation().ToString());
+    const FTransform Target = WorldPose * GEngine->XRSystem->GetTrackingToWorldTransform().Inverse();
+    UE_LOG(LogCarla, Log, TEXT("SimDrive anchor test: available=%d, creating at %s (tracking %s)"), SimDriveAnchor::IsAvailable(),
+        *WorldPose.GetLocation().ToString(), *Target.GetLocation().ToString());
     const double T0 = FPlatformTime::Seconds();
-    SimDriveAnchor::CreateAndSave(*World, WorldPose,
+    SimDriveAnchor::CreateAndSave(*World, Target,
         [T0](bool bOk, const FString &Uuid, const FTransform &Saved, const FString &Why)
         {
           UE_LOG(LogCarla, Log, TEXT("SimDrive anchor test: create+save %s in %.1f s: uuid %s, tracking pose %s %s"),
