@@ -75,7 +75,11 @@ private:
   /// Once the headset tracks: finds the calibration's Meta spatial anchor and moves the cabin by
   /// however much the tracking space moved since calibrating (simdrive.Anchor 0 turns it off).
   void TryAnchorAlignment();
-  void ApplyAnchor(bool bOk, const FTransform &AnchorNow, const FString &Why);
+  void ApplyAnchor(bool bOk, const FTransform &AnchorNow, const FString &Why, bool bLive = false);
+  /// Every second, reads the kept anchor's pose and re-aligns the cabin as soon as the headset's tracking
+  /// space moves (a system recentre, a new boundary): otherwise the windows stay turned against the real
+  /// glass until the next attach (12/9 demo: 17, 84 and 73 degrees within one session).
+  void FollowAnchor(float DeltaTime);
 
   /// Without a headset calibration of the cockpit: once the headset tracks (and on F7), puts the real
   /// head on the virtual driver's eyes, facing forward. The runtime's tracking origin is usually the
@@ -100,6 +104,12 @@ private:
   bool bStereoRequested = false;
   bool bAnchorTried = false;
   int32 TrackedFrames = 0;
+  /// runtime handle of the cabin's anchor while it is followed (0: none), its UUID, and whether the
+  /// calibration file was already backed up in this attach before the first re-alignment
+  uint64 AnchorHandle = 0;
+  FString AnchorHandleUuid;
+  float AnchorClock = 0.0f;
+  bool bAnchorBackedUp = false;
   UPROPERTY()
   TObjectPtr<class UMaterialInstanceDynamic> MaskMaterial;
 

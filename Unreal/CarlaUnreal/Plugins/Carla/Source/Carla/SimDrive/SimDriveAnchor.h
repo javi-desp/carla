@@ -36,6 +36,19 @@ namespace SimDriveAnchor
   /// the headset to locate it).
   CARLA_API void Locate(const FString &Uuid, FDone Done);
 
+  /// bOk, runtime handle of the loaded anchor (0 if none), its pose in tracking space and a message.
+  using FLocated = TFunction<void(bool bOk, uint64 Handle, const FTransform &PoseTracking, const FString &Message)>;
+
+  /// Like Locate, but keeps the anchor loaded: its pose can then be read every frame with PoseNow
+  /// (the cabin follows the tracking space live). The caller releases it with Release.
+  CARLA_API void LocateAndKeep(const FString &Uuid, FLocated Done);
+
+  /// Current pose of a loaded anchor in tracking space; false while the headset does not locate it.
+  CARLA_API bool PoseNow(uint64 Handle, FTransform &OutTracking);
+
+  /// Frees the runtime handle of a loaded anchor (the anchor stays saved in the headset).
+  CARLA_API void Release(uint64 Handle);
+
   /// Transform that moves a calibration made when the anchor was at Saved to where it is Now (both
   /// in tracking space): T(p) = Now(Saved^-1(p)), reduced to a turn about the vertical plus a shift
   /// (both spaces are gravity-aligned) that keeps the anchor's position exact.

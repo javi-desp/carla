@@ -201,16 +201,16 @@ void SimDriveAnchor::CreateAndSave(UWorld &World, const FTransform &TargetTracki
   CreateAttempt(&World, TargetTracking, TargetTracking * TrackingToWorld(), 2, Done);
 }
 
-void SimDriveAnchor::Locate(const FString &Uuid, FDone Done)
+void SimDriveAnchor::LocateAndKeep(const FString &Uuid, FLocated Done)
 {
   if (!IsAvailable())
   {
-    Done(false, Uuid, FTransform::Identity, TEXT("no headset"));
+    Done(false, 0, FTransform::Identity, TEXT("no headset"));
     return;
   }
   if (Uuid.Len() != 32)
   {
-    Done(false, Uuid, FTransform::Identity, TEXT("invalid anchor UUID in the calibration file"));
+    Done(false, 0, FTransform::Identity, TEXT("invalid anchor UUID in the calibration file"));
     return;
   }
   const TArray<FOculusXRUUID> Ids = {UOculusXRAnchorBPFunctionLibrary::StringToAnchorUUID(Uuid)};
@@ -221,7 +221,7 @@ void SimDriveAnchor::Locate(const FString &Uuid, FDone Done)
           {
             if (!Succeeded(Queried) || Results.Num() == 0)
             {
-              Done(false, Uuid, FTransform::Identity, FString::Printf(
+              Done(false, 0, FTransform::Identity, FString::Printf(
                   TEXT("anchor not saved in this headset (%d, %d results)"), static_cast<int32>(Queried), Results.Num()));
               return;
             }
@@ -233,18 +233,54 @@ void SimDriveAnchor::Locate(const FString &Uuid, FDone Done)
                     [](EOculusXRAnchorResult::Type, uint64, EOculusXRSpaceComponentType, bool) {}),
                 Ignored);
             WaitForPose(Handle, Uuid, 10.0,
-                [Handle, Done](bool bOk, const FString &Id, const FTransform &Pose, const FString &Message)
+                [Handle, Done](bool bOk, const FString &, const FTransform &Pose, const FString &Message)
                 {
-                  EOculusXRAnchorResult::Type Destroyed = EOculusXRAnchorResult::Success;
-                  OculusXRAnchors::FOculusXRAnchors::DestroyAnchor(Handle, Destroyed);  // only the runtime handle
-                  Done(bOk, Id, Pose, Message);
+                  if (!bOk)
+                  {
+                    SimDriveAnchor::Release(Handle);
+                    Done(false, 0, Pose, Message);
+                    return;
+                  }
+                  Done(true, Handle, Pose, Message);
                 });
           }),
       Result);
   if (!bStarted)
   {
-    Done(false, Uuid, FTransform::Identity, FString::Printf(
+    Done(false, 0, FTransform::Identity, FString::Printf(
         TEXT("anchor query refused (%d): spatial anchors not available in this runtime"), static_cast<int32>(Result)));
+  }
+}
+
+void SimDriveAnchor::Locate(const FString &Uuid, FDone Done)
+{
+  LocateAndKeep(Uuid, [Uuid, Done](bool bOk, uint64 Handle, const FTransform &Pose, const FString &Message)
+  {
+    if (Handle != 0)
+    {
+      Release(Handle);  // only the runtime handle
+    }
+    Done(bOk, Uuid, Pose, Message);
+  });
+}
+
+bool SimDriveAnchor::PoseNow(uint64 Handle, FTransform &OutTracking)
+{
+  if (Handle == 0 || !IsAvailable())
+  {
+    return false;
+  }
+  FOculusXRAnchorLocationFlags Flags(0);
+  return UOculusXRAnchorBPFunctionLibrary::TryGetAnchorTransformByHandle(
+             FOculusXRUInt64(Handle), OutTracking, Flags, EOculusXRAnchorSpace::Tracking) && Flags.IsValid();
+}
+
+void SimDriveAnchor::Release(uint64 Handle)
+{
+  if (Handle != 0 && IsAvailable())
+  {
+    EOculusXRAnchorResult::Type Destroyed = EOculusXRAnchorResult::Success;
+    OculusXRAnchors::FOculusXRAnchors::DestroyAnchor(Handle, Destroyed);
   }
 }
 
@@ -338,6 +374,20 @@ void SimDriveAnchor::CreateAndSave(UWorld &, const FTransform &, FDone Done)
 void SimDriveAnchor::Locate(const FString &Uuid, FDone Done)
 {
   Done(false, Uuid, FTransform::Identity, TEXT("built without the Meta XR plugin"));
+}
+
+void SimDriveAnchor::LocateAndKeep(const FString &, FLocated Done)
+{
+  Done(false, 0, FTransform::Identity, TEXT("built without the Meta XR plugin"));
+}
+
+bool SimDriveAnchor::PoseNow(uint64, FTransform &)
+{
+  return false;
+}
+
+void SimDriveAnchor::Release(uint64)
+{
 }
 
 #endif // WITH_SIMDRIVE_ANCHORS

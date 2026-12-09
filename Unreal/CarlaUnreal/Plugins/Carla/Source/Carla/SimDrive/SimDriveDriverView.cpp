@@ -506,16 +506,50 @@ void USimDriveDriverViewSubsystem::TryAnchorAlignment()
   const FString Uuid = C->GetCalibration().AnchorUuid;
   UE_LOG(LogCarla, Log, TEXT("SimDrive: looking for the cockpit's spatial anchor %s"), *Uuid);
   TWeakObjectPtr<USimDriveDriverViewSubsystem> Self = this;
-  SimDriveAnchor::Locate(Uuid, [Self](bool bOk, const FString &, const FTransform &Now, const FString &Why)
+  SimDriveAnchor::LocateAndKeep(Uuid, [Self, Uuid](bool bOk, uint64 Handle, const FTransform &Now, const FString &Why)
   {
-    if (USimDriveDriverViewSubsystem *S = Self.Get())
+    USimDriveDriverViewSubsystem *S = Self.Get();
+    if (S == nullptr || S->Cabin.Get() == nullptr)
     {
-      S->ApplyAnchor(bOk, Now, Why);
+      SimDriveAnchor::Release(Handle);  // detached meanwhile
+      return;
+    }
+    S->ApplyAnchor(bOk, Now, Why);
+    if (bOk)
+    {
+      SimDriveAnchor::Release(S->AnchorHandle);
+      S->AnchorHandle = Handle;  // keep following it
+      S->AnchorHandleUuid = Uuid;
     }
   });
 }
 
-void USimDriveDriverViewSubsystem::ApplyAnchor(bool bOk, const FTransform &AnchorNow, const FString &Why)
+void USimDriveDriverViewSubsystem::FollowAnchor(float DeltaTime)
+{
+  if (AnchorHandle == 0)
+  {
+    return;
+  }
+  AnchorClock -= DeltaTime;
+  if (AnchorClock > 0.0f)
+  {
+    return;
+  }
+  AnchorClock = 1.0f;
+  const ASimDriveCabin *C = Cabin.Get();
+  if (C == nullptr || Calibrator.IsValid() || CVarAnchor.GetValueOnGameThread() == 0
+      || C->GetCalibration().AnchorUuid != AnchorHandleUuid)
+  {
+    return;  // calibrating, switched off, or a new calibration with its own anchor
+  }
+  FTransform Now;
+  if (SimDriveAnchor::PoseNow(AnchorHandle, Now))
+  {
+    ApplyAnchor(true, Now, FString(), true);
+  }
+}
+
+void USimDriveDriverViewSubsystem::ApplyAnchor(bool bOk, const FTransform &AnchorNow, const FString &Why, bool bLive)
 {
   ASimDriveCabin *C = Cabin.Get();
   ASimDriveDriverView *V = View.Get();
@@ -534,10 +568,13 @@ void USimDriveDriverViewSubsystem::ApplyAnchor(bool bOk, const FTransform &Ancho
   const FTransform Delta = SimDriveAnchor::Displacement(NewCalib.AnchorPose, AnchorNow);
   const double MovedCm = Delta.GetLocation().Size();
   const double TurnedDeg = FMath::RadiansToDegrees(Delta.GetRotation().GetAngle());
-  if (MovedCm < 0.5 && TurnedDeg < 0.3)
+  if (bLive ? (MovedCm < 1.5 && TurnedDeg < 0.5) : (MovedCm < 0.5 && TurnedDeg < 0.3))
   {
-    UE_LOG(LogCarla, Log, TEXT("SimDrive: spatial anchor where it was at calibration (%.1f cm, %.2f deg): nothing to move"), MovedCm, TurnedDeg);
-    return;
+    if (!bLive)
+    {
+      UE_LOG(LogCarla, Log, TEXT("SimDrive: spatial anchor where it was at calibration (%.1f cm, %.2f deg): nothing to move"), MovedCm, TurnedDeg);
+    }
+    return;  // live: tracking noise, not a move
   }
   NewCalib.Transform(Delta);  // also brings AnchorPose to where the anchor is now
   C->SetCalibration(NewCalib);
@@ -545,10 +582,13 @@ void USimDriveDriverViewSubsystem::ApplyAnchor(bool bOk, const FTransform &Ancho
   const FString Path = CVarCabin.GetValueOnGameThread();
   if (!Path.IsEmpty())
   {
-    NewCalib.Save(Path, false);
+    // the first re-alignment of each attach keeps a copy of the file as it was (Saved/SimDrive/cabinas/copias)
+    NewCalib.Save(Path, !bAnchorBackedUp);
+    bAnchorBackedUp = true;
   }
-  UE_LOG(LogCarla, Log, TEXT("SimDrive: cabin re-aligned with its spatial anchor: tracking space moved %.1f cm and turned %.1f deg since calibrating%s"),
-      MovedCm, TurnedDeg, MovedCm > 500.0 ? TEXT(" (large: check the windows)") : TEXT(""));
+  UE_LOG(LogCarla, Log, TEXT("SimDrive: cabin re-aligned with its spatial anchor%s: tracking space moved %.1f cm and turned %.1f deg %s%s"),
+      bLive ? TEXT(" (live)") : TEXT(""), MovedCm, TurnedDeg, bLive ? TEXT("just now") : TEXT("since calibrating"),
+      MovedCm > 500.0 ? TEXT(" (large: check the windows)") : TEXT(""));
 }
 
 void USimDriveDriverViewSubsystem::ApplyEgoVisibility(AActor &Target, APlayerController &Player)
@@ -648,6 +688,10 @@ void USimDriveDriverViewSubsystem::Release()
   bAnchorTried = false;
   bRecentered = false;
   TrackedFrames = 0;
+  SimDriveAnchor::Release(AnchorHandle);
+  AnchorHandle = 0;
+  AnchorHandleUuid.Reset();
+  bAnchorBackedUp = false;
 }
 
 void USimDriveDriverViewSubsystem::TryRecenter()
@@ -751,6 +795,7 @@ void USimDriveDriverViewSubsystem::Tick(float DeltaTime)
     UpdateCalibration();
     UpdateSimMenu();
     TryAnchorAlignment();
+    FollowAnchor(DeltaTime);
     TryRecenter();
     if (ASimDriveCabin *ActiveCabin = Cabin.Get())
     {
