@@ -499,10 +499,43 @@ void UMapLogicParser::ApplyLaneIdsFromMapLogic(const FString& XODRFilePath, ATra
         Controller->SetRedTime(Data.Timing.RedDuration);
         Controller->SetGreenTime(Data.Timing.GreenDuration);
         Controller->SetYellowTime(Data.Timing.AmberDuration);
+        const std::string Id(TCHAR_TO_UTF8(*Comp->GetSignId()));
+        const bool bPedestrian = Signals.at(Id)->GetType() == "1000002";
+        // SimDrive (12/2026): pedestrian heads may share a controller with the parallel vehicle lights
+        // (walking with the parallel traffic, as in Spain). Such a controller keeps the full vehicle
+        // cycle with its amber: a vehicle light always (re)sets it -- a two-state cycle set earlier by
+        // one of its pedestrian heads had dropped the amber stage, so SetYellowTime found nothing --
+        // and a pedestrian head only makes it two-state when no vehicle light is in it.
+        bool bVehicleInController = !bPedestrian;
+        for (UTrafficLightComponent *Other : Controller->GetTrafficLights())
+        {
+          if (Other == nullptr)
+          {
+            continue;
+          }
+          const auto Found = Signals.find(std::string(TCHAR_TO_UTF8(*Other->GetSignId())));
+          if (Found != Signals.end() && Found->second->GetType() != "1000002")
+          {
+            bVehicleInController = true;
+            break;
+          }
+        }
+        if (!bPedestrian)
+        {
+          FTrafficLightStage Go;
+          Go.State = ETrafficLightState::Green;
+          Go.Time = Data.Timing.GreenDuration;
+          FTrafficLightStage Amber;
+          Amber.State = ETrafficLightState::Yellow;
+          Amber.Time = Data.Timing.AmberDuration;
+          FTrafficLightStage Stop;
+          Stop.State = ETrafficLightState::Red;
+          Stop.Time = Data.Timing.RedDuration;
+          Controller->SetStates({Go, Amber, Stop});
+        }
         // Pedestrian heads have no amber lamp. Use an explicit two-state cycle,
         // including the red crossing-clearance tail before vehicles can start.
-        const std::string Id(TCHAR_TO_UTF8(*Comp->GetSignId()));
-        if (Signals.at(Id)->GetType() == "1000002")
+        if (bPedestrian && !bVehicleInController)
         {
           FTrafficLightStage Walk;
           Walk.State = ETrafficLightState::Green;
